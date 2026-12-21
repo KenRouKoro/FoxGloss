@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/foxgloss-core",
+    "crates/foxgloss-overlay",
+    "crates/foxgloss-llm",
+    "crates/foxgloss-ocr",
+    "crates/foxgloss-capture",
+    "crates/foxgloss-app",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license-file = "LICENSE"
+
+[workspace.dependencies]
+foxgloss-core = { path = "crates/foxgloss-core" }
+form_urlencoded = "1"
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+# Cargo.lock 选用 unicode-ident 1.0.1，后续版本要求额外的 Unicode 许可。
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = { version = "3", default-features = false }
+thiserror = "2"

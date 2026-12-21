@@ -1,0 +1,9 @@
+[package]
+name = "foxgloss-overlay"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+foxgloss-core.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# Design drafts and discussion notes (excluded from git)
+docs/design/
+
+# Local secrets / runtime cache / downloaded models
+.env
+.env.*
+models/
+*.onnx
+*.log
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
