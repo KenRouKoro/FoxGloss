@@ -3,3 +3,35 @@ name = "foxgloss-ocr"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
+
+[features]
+paddle-onnx = ["dep:image", "dep:oar-ocr", "dep:ort"]
+
+[dependencies]
+foxgloss-core.workspace = true
+serde_json.workspace = true
+async-trait = "0.1"
+base64 = "0.22"
+h2 = "0.4"
+png = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "multipart", "rustls-tls-native-roots"] }
+serde_json_path = { version = "0.7", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio-util = "0.7"
+image = { version = "0.25", optional = true, default-features = false }
+oar-ocr = { version = "0.12", optional = true, default-features = false, features = ["directml"] }
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic", "api-18"] }
+
+[target.'cfg(windows)'.dependencies]
+log = "0.4"
+windows = { version = "0.62", features = [
+    "ApplicationModel", "Globalization", "Graphics_Imaging", "Media_Ocr",
+    "Management_Deployment", "Storage_Streams",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { version = "1", features = ["net", "io-util"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+ab_glyph = "0.2"
