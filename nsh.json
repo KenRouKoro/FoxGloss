@@ -1,0 +1,17 @@
+{
+  "name": "FoxGloss",
+  "id": "FoxGloss.Desktop",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": "crates/foxgloss-app",
+  "root": "App",
+  "theme": "../FoxUI-nsh/theme.json",
+  "application": { "quitMode": "explicit" },
+  "capabilities": {
+    "application": true,
+    "windows": {
+      "kinds": ["normal"],
+      "levels": ["normal", "floating", "aboveDock"]
+    }
+  }
+}
