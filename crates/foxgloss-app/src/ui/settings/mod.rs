@@ -7,8 +7,8 @@ mod profiles;
 use super::*;
 use crate::platform::ACTIONS;
 use foxgloss_core::config::*;
-use nsh_core::element::desktop;
-use profiles::{Draft, Editor};
+use nsh_core::{element::desktop, geometry::Axis};
+use profiles::{Draft, Editor, Status};
 use serde_json::{Value, json};
 
 const TABS: [(&str, Icon); 5] = [
@@ -19,45 +19,104 @@ const TABS: [(&str, Icon); 5] = [
     ("关于与许可", Icon::InformationCircle),
 ];
 
-fn navigation(tab: Signal<usize>) -> View {
+const COLLAPSED_WIDTH: f32 = 48.;
+const TAB_HEIGHT: f32 = 40.;
+
+fn form_grid(cols: impl Into<fox::Responsive<u16>>) -> fox::Grid {
+    let (x, y) = fox::SpaceSize::Medium.gaps();
+    fox::grid().cols(cols).x_gap(x.0).y_gap(y.0).items_end()
+}
+
+fn navigation(
+    app: AppStore,
+    tab: Signal<usize>,
+    collapsed: Signal<bool>,
+    status: Signal<Status>,
+) -> fox::LayoutSider {
+    // Give wrapped titles room for two lines without taking more width from the form.
+    let nav_width = computed(move || {
+        let font = format!("{}px \"{}\"", 13. * font_scale(), fox::SANS);
+        let longest = TABS
+            .iter()
+            .map(|(label, _)| measure_text(&font, &app.text(label)).0)
+            .fold(0.0_f32, f32::max);
+        COLLAPSED_WIDTH + longest.ceil() + 24.
+    });
+    let tab_height = move || {
+        let lines = if !collapsed.get() && nav_width.get() > 232. {
+            2.
+        } else {
+            1.
+        };
+        px(TAB_HEIGHT.max((lines * 20. * font_scale() + 4.).ceil()))
+    };
     let mut tabs = nsh_base::tabs()
         .orientation(Some(Axis::Vertical))
-        .accessibility_label("设置分组");
+        .accessibility_label(move || Some(SharedString::from(app.text("设置分组"))));
     for (i, (label, icon)) in TABS.into_iter().enumerate() {
         let active = move || tab.get() == i;
         tabs = tabs.child(
             fox::control_motion(nsh_base::tab())
                 .test_id(&format!("tab-{i}"))
-                .accessibility_label(label)
+                .accessibility_label(move || Some(SharedString::from(app.text(label))))
+                .tooltip(fox::hint(app.text_fn(label)))
                 .selected(active)
-                .on_press(move || tab.set(i))
+                .on_press(move || {
+                    if tab.get_untracked() != i {
+                        status.set(Status::Idle);
+                        tab.set(i);
+                    }
+                })
                 .flex_row()
-                .gap_2()
                 .items_center()
-                .px_3()
-                .h(px(40.))
+                .h(tab_height)
+                .overflow_hidden()
                 .bg(move || {
                     if active() {
                         role("inset")
-                    } else {
+                    } else if fox::borderless() {
                         role("subtle")
+                    } else {
+                        theme().card
                     }
                 })
                 .text_color(move || if active() { role("ink") } else { role("body") })
                 .hover(|s| s.bg(|| role("plain-hover")))
                 .active(|s| s.bg(|| role("press-tint")))
                 .focus_visible(|s| s.inset_ring(px(2.)).inset_ring_color(|| theme().ring))
-                .child(fox::icon(icon, 17.))
-                .child(fox::label(label)),
+                .child(
+                    view()
+                        .w(px(COLLAPSED_WIDTH))
+                        .flex_shrink_0()
+                        .items_center()
+                        .child(fox::icon(icon, 18.)),
+                )
+                .child(
+                    fox::surface_motion(fox::label(app.text_fn(label)).number_of_lines(2))
+                        .test_id(&format!("tab-label-{i}"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .mr_2()
+                        .opacity(move || if collapsed.get() { 0_f32 } else { 1. }),
+                ),
         );
     }
-    fox::surface_motion(view())
-        .w(px(168.))
-        .flex_shrink_0()
-        .bg(|| role("subtle"))
-        .pt_3()
-        .border_r(fox::hairline)
-        .border_color(|| role("divider"))
+    fox::layout_sider()
+        .width(move || nav_width.get().clamp(168., 232.))
+        .collapsed_width(COLLAPSED_WIDTH)
+        .bordered()
+        .scroll(fox::ScrollMode::None)
+        .trigger(fox::SiderTrigger::Arrow)
+        .collapsed(move || collapsed.get())
+        .on_collapse(move |next| {
+            fox::animate_spacing(if fox::borderless() {
+                fox::Frame::Borderless
+            } else {
+                fox::Frame::Outlined
+            });
+            collapsed.set(next);
+        })
+        .content_style(|v| v.flex_1().pt_3())
         .child(
             view().child(tabs).child(
                 fox::surface_motion(view())
@@ -65,18 +124,22 @@ fn navigation(tab: Signal<usize>) -> View {
                     .left_0()
                     .top_0()
                     .w(px(4.))
-                    .h(px(40.))
-                    .translate_y(move || px(40. * tab.get() as f32))
+                    .h(tab_height)
+                    .translate_y(move || px(tab_height().0 * tab.get() as f32))
                     .bg(|| theme().primary)
                     .pointer_events(PointerEvents::None),
             ),
         )
-        .child(view().flex_1())
-        .child(fox::kicker(concat!("v", env!("CARGO_PKG_VERSION"))).m_3())
+        .child(fox::spacer())
+        .child(
+            fox::surface_motion(fox::kicker(concat!("v", env!("CARGO_PKG_VERSION"))).m_3())
+                .opacity(move || if collapsed.get() { 0_f32 } else { 1. }),
+        )
 }
 
 pub(crate) fn settings(app: AppStore) -> View {
     let tab = signal(0usize);
+    let collapsed = signal(false);
     let editor = Editor::new(app);
     cleanup(move || {
         app.recording.try_set(None);
@@ -104,82 +167,148 @@ pub(crate) fn settings(app: AppStore) -> View {
                 1 => models::models(editor),
                 2 => agents::agents(editor),
                 3 => ocr::ocr(editor),
-                _ => about(),
+                _ => about(app),
             };
-            scroller(
-                "设置滚动条",
-                fox::column()
-                    .gap_3()
-                    .pl_4()
-                    .pr_1()
-                    .py_4()
-                    .child(fox::heading(TABS[i].0))
-                    .child(content),
-            )
+            // A different section must not inherit the previous section's native scroll offset.
+            view()
+                .key(TABS[i].0)
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .child(
+                    fox::layout_content()
+                        .padded(false)
+                        .scroll(fox::ScrollMode::Adaptive)
+                        .child(
+                            fox::container(fox::ContainerSize::Md).py_4().child(
+                                fox::flex()
+                                    .vertical()
+                                    .nowrap()
+                                    .size(fox::SpaceSize::Large)
+                                    .child(fox::heading(app.text_fn(TABS[i].0)))
+                                    .child(content),
+                            ),
+                        ),
+                )
         })
     });
-    paper()
-        .test_id("settings-paper")
-        .child(
-            header()
-                .pl_3()
-                .child(fox::label("FoxGloss 设置").font_weight(FontWeight::SEMIBOLD))
-                .child(view().flex_1())
-                .child(close(app.settings)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_1()
-                .min_h(px(0.))
-                .child(navigation(tab))
+    let editable = move || (1..=3).contains(&tab.get());
+    let status = editor.status;
+    let message = move || match status.get() {
+        Status::Idle => app.notice.get(),
+        Status::Saved => app.text("已保存"),
+        Status::Fetching => app.text("正在拉取模型…"),
+        Status::Testing => app.text("已保存当前模型，正在测试连接…"),
+        Status::Success(text) | Status::Error(text) => text,
+    };
+    let footer = when(
+        move || editable() || !message().is_empty(),
+        move || {
+            fox::layout_footer()
+                .bordered()
                 .child(
                     view()
+                        .h_full()
+                        .flex_row()
+                        .items_center()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(page)
-                        .child(fox::line())
                         .child(
-                            fox::row()
-                                .p_2()
-                                .child(
-                                    fox::sub(move || app.notice.get())
-                                        .flex_1()
-                                        .number_of_lines(3)
-                                        .text_color(move || {
-                                            if app.notice.get() == "已保存" {
-                                                role("success")
-                                            } else {
-                                                theme().destructive
-                                            }
-                                        }),
-                                )
-                                .child(when(
-                                    move || (1..=3).contains(&tab.get()),
-                                    move || {
-                                        fox::primary(Icon::Save, "保存设置", save)
-                                            .h(px(32.))
-                                            .test_id("save")
-                                    },
-                                )),
+                            fox::label(message)
+                                .test_id("settings-status")
+                                .selectable(true)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .number_of_lines(2)
+                                .tooltip(fox::hint(message).max_w(px(360.)))
+                                .text_color(move || match status.get() {
+                                    Status::Saved | Status::Success(_) => role("success"),
+                                    Status::Testing | Status::Fetching => role("body"),
+                                    _ => theme().destructive,
+                                }),
                         ),
-                ),
+                )
+                .child(
+                    view()
+                        .h_full()
+                        .flex_row()
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(when(editable, move || {
+                            fox::primary(Icon::Save, app.text_fn("保存设置"), save)
+                                .h(px(30.))
+                                .test_id("save")
+                        })),
+                )
+        },
+    );
+    paper()
+        .test_id("settings-paper")
+        .child(title_bar(
+            app.text_fn("FoxGloss 设置"),
+            app.text_fn("关闭"),
+            move || app.settings.close(),
+        ))
+        .child(
+            fox::layout()
+                .has_sider()
+                .child(navigation(app, tab, collapsed, status))
+                .child(fox::layout().child(page).child(footer)),
         )
 }
 
-fn about() -> View {
-    let mut page = fox::column()
-        .gap_3()
-        .child(fox::label(concat!("FoxGloss  ", env!("CARGO_PKG_VERSION"))))
-        .child(fox::sub(
-            "LGPL3-OC-1.0 在 LGPLv3 上加入 Open Claude 条款，对适用方规定模型披露要求。",
-        ))
-        .child(fox::line())
+fn about(app: AppStore) -> fox::Flex {
+    let mut page = fox::flex()
+        .vertical()
+        .nowrap()
+        .size(fox::SpaceSize::Large)
+        .child(
+            fox::space()
+                .nowrap()
+                .size(fox::SpaceSize::Large)
+                .child(fox::logo(112.))
+                .child(
+                    fox::flex()
+                        .vertical()
+                        .nowrap()
+                        .flex_1()
+                        .child(
+                            fox::space()
+                                .size(fox::SpaceSize::Small)
+                                .child(fox::label("FoxGloss").font_weight(FontWeight::SEMIBOLD))
+                                .child(fox::sub(concat!("v", env!("CARGO_PKG_VERSION")))
+                                    .font_family(fox::MONO)),
+                        )
+                        .child(fox::sub(app.text_fn(
+                            "LGPL3-OC-1.0 在 LGPLv3 基础上增加了 Open Claude 条款，要求适用方披露模型信息。",
+                        )))
+                        .child(
+                            fox::space()
+                                .size(fox::SpaceSize::Small)
+                                .child(fox::sub(app.text_fn("许可页面")))
+                                .child(
+                                    fox::sub(move || crate::i18n::license_url(app.language()))
+                                        .font_family(fox::MONO)
+                                        .selectable(true),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            fox::divider()
+                .title(app.text_fn("组件与依赖许可"))
+                .title_placement(fox::TitlePlacement::Left),
+        )
         .child(fox::label("FoxUI-nsh  ·  LGPL-3.0-only"))
-        .child(fox::sub(
-            "IBM Plex Sans SC 与 Departure Mono  ·  SIL OFL 1.1",
-        ))
-        .child(fox::sub("Ionicons  ·  MIT"));
+        .child(fox::sub(app.text_fn("IBM Plex Sans SC 与 Departure Mono  ·  SIL OFL 1.1")))
+        .child(fox::sub("Google Material Icons Outlined  ·  Apache-2.0"))
+        .child(fox::sub("PP-OCRv5 / OAR-OCR  ·  Apache-2.0"))
+        .child(fox::sub("ONNX Runtime  ·  MIT"))
+        .child(fox::sub("unicode-ident  ·  (MIT OR Apache-2.0) AND Unicode-3.0"))
+        .child(fox::sub(app.text_fn(
+            "ONNX Runtime 第三方声明随分发包附带（licenses/ThirdPartyNotices.txt）。",
+        )))
+        .child(fox::divider().dashed());
     for (label, body) in [
         ("FoxGloss 许可全文", include_str!("../../../../../LICENSE")),
         (
@@ -191,6 +320,18 @@ fn about() -> View {
             "图标声明",
             include_str!("../../../../../../FoxUI-nsh/icons/LICENSE"),
         ),
+        (
+            "PP-OCRv5 / OAR-OCR 许可全文",
+            include_str!("../../../../../licenses/PP-OCRv5-OAR-OCR-Apache-2.0.txt"),
+        ),
+        (
+            "ONNX Runtime 许可全文",
+            include_str!("../../../../../licenses/ONNX-Runtime-LICENSE.txt"),
+        ),
+        (
+            "Unicode 许可声明",
+            include_str!("../../../../../licenses/Unicode-3.0.txt"),
+        ),
     ] {
         let open = signal(false);
         page = page
@@ -198,7 +339,7 @@ fn about() -> View {
                 fox::action(move || open.update(|v| *v = !*v))
                     .justify_start()
                     .child(fox::chevron(move || open.get(), 14.))
-                    .child(fox::label(label)),
+                    .child(fox::label(app.text_fn(label))),
             )
             .child(when(open, move || fox::sub(body).selectable(true)));
     }

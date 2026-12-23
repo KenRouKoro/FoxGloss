@@ -72,12 +72,26 @@ impl Transcript {
     }
 }
 
+// 有些兼容端点在正文开头使用 <think>，开闭标签均可能跨帧。
+// 一旦开始真正的译文，后面的标签按字面保留。
+#[derive(Default)]
+enum Inline {
+    #[default]
+    Prefix,
+    Thinking,
+    AfterThink,
+    Text,
+}
+
 pub(crate) struct Output<'a> {
     events: &'a Events<'a>,
     single: Option<&'a str>,
     pending: HashSet<&'a str>,
     body: Transcript,
     reasoning: Transcript,
+    notified: bool,
+    inline: Inline,
+    pending_tag: String,
     line_start: usize,
 }
 
@@ -93,6 +107,9 @@ impl<'a> Output<'a> {
             pending: items.iter().map(|i| i.item_id.as_str()).collect(),
             body: Transcript::default(),
             reasoning: Transcript::default(),
+            notified: false,
+            inline: Inline::Prefix,
+            pending_tag: String::new(),
             line_start: 0,
         }
     }
@@ -104,6 +121,9 @@ impl<'a> Output<'a> {
     pub fn rewind(&mut self) {
         self.body.cursor = 0;
         self.reasoning.cursor = 0;
+        self.inline = Inline::Prefix;
+        self.pending_tag.clear();
+        self.notified = false;
     }
 
     pub async fn start(&self, transport: &'static str) -> Result<(), LlmError> {
@@ -113,32 +133,90 @@ impl<'a> Output<'a> {
     pub async fn accept(&mut self, frame: Frame<'_>, expose: bool) -> Result<(), LlmError> {
         for part in frame.parts {
             match part {
-                Part::Reasoning(s) if expose => {
-                    let delta = self.reasoning.append(s)?;
-                    if !delta.is_empty() {
-                        self.events
-                            .send(Event::ReasoningDelta {
-                                request_id: self.events.id.into(),
-                                item_id: self.single.map(String::from),
-                                delta: delta.into(),
-                            })
-                            .await?;
-                    }
-                }
-                Part::Reasoning(_) => {}
-                Part::Text(s) => {
-                    let offset = self.body.text.len();
-                    let delta = self.body.append(s)?;
-                    if let Some(id) = self.single {
-                        if !delta.is_empty() {
-                            self.delta(id, delta).await?;
-                        }
-                    } else {
-                        for (pos, _) in delta.match_indices('\n') {
-                            self.row(offset + pos).await?;
-                        }
-                    }
-                }
+                Part::Reasoning(s) => self.thought(s, expose).await?,
+                Part::Text(s) => self.content(s, expose).await?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn thought(&mut self, s: &str, expose: bool) -> Result<(), LlmError> {
+        let event = if expose {
+            let delta = self.reasoning.append(s)?;
+            if delta.is_empty() {
+                return Ok(());
+            }
+            Event::ReasoningDelta {
+                request_id: self.events.id.into(),
+                item_id: self.single.map(String::from),
+                delta: delta.into(),
+            }
+        } else if !self.notified && !s.trim().is_empty() && self.body.text.is_empty() {
+            self.notified = true;
+            Event::ReasoningStarted {
+                request_id: self.events.id.into(),
+                item_id: self.single.map(String::from),
+            }
+        } else {
+            return Ok(());
+        };
+        self.events.send(event).await
+    }
+
+    async fn content(&mut self, chunk: &str, expose: bool) -> Result<(), LlmError> {
+        const OPEN: &str = "<think>";
+        const CLOSE: &str = "</think>";
+        if matches!(self.inline, Inline::Text) {
+            return self.text(chunk).await;
+        }
+        let mut buf = std::mem::take(&mut self.pending_tag);
+        buf.push_str(chunk);
+        let mut s = buf.as_str();
+        if matches!(self.inline, Inline::Prefix) {
+            let start = s.trim_start();
+            if let Some(rest) = start.strip_prefix(OPEN) {
+                self.inline = Inline::Thinking;
+                s = rest;
+            } else if OPEN.starts_with(start) {
+                self.pending_tag = buf;
+                return Ok(());
+            } else {
+                self.inline = Inline::Text;
+                return self.text(s).await;
+            }
+        }
+        if matches!(self.inline, Inline::Thinking) {
+            if let Some((thought, rest)) = s.split_once(CLOSE) {
+                self.thought(thought, expose).await?;
+                self.inline = Inline::AfterThink;
+                s = rest;
+            } else {
+                let split = s
+                    .rfind('<')
+                    .filter(|&i| CLOSE.starts_with(&s[i..]))
+                    .unwrap_or(s.len());
+                self.pending_tag.push_str(&s[split..]);
+                return self.thought(&s[..split], expose).await;
+            }
+        }
+        s = s.trim_start();
+        if s.is_empty() {
+            return Ok(());
+        }
+        self.inline = Inline::Text;
+        self.text(s).await
+    }
+
+    async fn text(&mut self, s: &str) -> Result<(), LlmError> {
+        let offset = self.body.text.len();
+        let delta = self.body.append(s)?;
+        if let Some(id) = self.single {
+            if !delta.is_empty() {
+                self.delta(id, delta).await?;
+            }
+        } else {
+            for (pos, _) in delta.match_indices('\n') {
+                self.row(offset + pos).await?;
             }
         }
         Ok(())
@@ -182,6 +260,13 @@ impl<'a> Output<'a> {
     }
 
     pub async fn finish(&mut self) -> Result<(), LlmError> {
+        if matches!(self.inline, Inline::Thinking) {
+            return Err(LlmError::Parse("思考标签未闭合，未收到译文".into()));
+        }
+        if !self.pending_tag.is_empty() {
+            let text = std::mem::take(&mut self.pending_tag);
+            self.text(&text).await?;
+        }
         if self.body.cursor != self.body.text.len()
             || self.reasoning.cursor != self.reasoning.text.len()
         {

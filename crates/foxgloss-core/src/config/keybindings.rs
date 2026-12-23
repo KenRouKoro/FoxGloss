@@ -48,7 +48,7 @@ impl fmt::Display for KeyModifier {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HotkeyError {
     #[error("无法识别修饰键 {0:?}")]
     InvalidModifier(String),

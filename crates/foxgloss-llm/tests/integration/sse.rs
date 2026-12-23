@@ -200,9 +200,73 @@ async fn gemini_parts_budget_and_thought_visibility() {
                 .any(|e| matches!(e, Event::ReasoningDelta { .. }))
         );
         assert!(
-            matches!(&events[3],Event::ItemFinished{translated_text,..} if translated_text=="存储")
+            matches!(&events[4],Event::ItemFinished{translated_text,..} if translated_text=="存储")
         );
+        assert!(matches!(events[1], Event::ReasoningStarted { .. }));
     }
+}
+
+#[tokio::test]
+async fn inline_think_tags_are_split_across_frames_and_never_become_translation() {
+    let server = listen().await;
+    let mut cfg = config(&server, ProviderKind::OpenAiCompatible);
+    let sse =
+        chat(" \n<th") + &chat("ink>思") + &chat("考</th") + &chat("ink>\n") + &completed("译文");
+    for show in [true, false] {
+        cfg.model_profiles[0].reasoning.expose_reasoning_stream = show;
+        let (_, _, events) = capture(cfg.clone(), &server, single(), &sse).await;
+        let mut thoughts = String::new();
+        let mut body = String::new();
+        let mut notices = 0;
+        for event in events {
+            match event {
+                Event::ReasoningStarted { .. } => notices += 1,
+                Event::ReasoningDelta { delta, .. } => thoughts.push_str(&delta),
+                Event::ItemDelta { delta, .. } => body.push_str(&delta),
+                Event::ItemFinished {
+                    translated_text, ..
+                } => assert_eq!(translated_text, "译文"),
+                _ => {}
+            }
+        }
+        assert_eq!(body, "译文");
+        assert_eq!(notices, usize::from(!show));
+        assert_eq!(thoughts, if show { "思考" } else { "" });
+    }
+    for plain in ["<th", "  <title>标题", "正文 <think>示例</think>"] {
+        let (_, _, events) = capture(cfg.clone(), &server, single(), &completed(plain)).await;
+        assert!(matches!(&events[1], Event::ItemDelta { delta, .. } if delta == plain));
+    }
+}
+
+#[tokio::test]
+async fn hidden_think_field_only_notifies_once_for_nonempty_content() {
+    let server = listen().await;
+    let mut cfg = config(&server, ProviderKind::OpenAiCompatible);
+    cfg.model_profiles[0].reasoning.expose_reasoning_stream = false;
+    let thought = |text| {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"think":text}}]})
+        )
+    };
+    let (_, _, events) = capture(
+        cfg.clone(),
+        &server,
+        single(),
+        &(thought(" ") + &completed("好")),
+    )
+    .await;
+    assert!(matches!(events[1], Event::ItemDelta { .. }));
+    let sse = thought("甲") + &thought("乙") + &completed("好");
+    let (_, _, events) = capture(cfg, &server, single(), &sse).await;
+    assert!(matches!(events[1], Event::ReasoningStarted { .. }));
+    assert!(matches!(events[2], Event::ItemDelta { .. }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ReasoningDelta { .. }))
+    );
 }
 
 #[tokio::test]

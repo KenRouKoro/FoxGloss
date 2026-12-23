@@ -32,6 +32,8 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
+    const SCREENSHOT_MAX_HEIGHT_RATIO: f32 = 2.0 / 3.0;
+
     pub fn new(kind: WindowKind) -> Self {
         Self {
             kind,
@@ -100,6 +102,41 @@ impl Surface {
         let pinned = !self.pinned.get_untracked();
         self.dismiss.with(|d| d.set_pinned(self.now(), pinned));
         self.pinned.set(pinned);
+    }
+
+    fn max_height(self) -> Option<Points> {
+        let window = self.window.get()?;
+        let display = window.state().and_then(|state| state.display);
+        let displays = desktop::displays();
+        displays
+            .iter()
+            .find(|d| Some(d.id) == display)
+            .or_else(|| displays.iter().find(|d| d.primary))
+            .map(|d| px(d.visible_bounds.size.height.0 * Self::SCREENSHOT_MAX_HEIGHT_RATIO))
+    }
+
+    pub fn auto_resize(self, preferred_height: f32) {
+        if self.kind != WindowKind::ScreenshotTranslate || preferred_height <= 0.0 {
+            return;
+        }
+        let Some(window) = self.window.get() else {
+            return;
+        };
+        let Some(state) = window.state() else {
+            return;
+        };
+        let max_height = self
+            .max_height()
+            .map(|height| height.0)
+            .unwrap_or(preferred_height);
+        let height = preferred_height.min(max_height).max(1.0);
+        if (state.bounds.size.height.0 - height).abs() > 1.0 {
+            window.set_bounds(WindowFrame {
+                height: Some(px(height)),
+                animated: Some(false),
+                ..WindowFrame::default()
+            });
+        }
     }
 
     pub fn popup(self, opened: bool) {
@@ -171,7 +208,7 @@ impl Surface {
     pub fn render(
         self,
         id: &'static str,
-        title: &'static str,
+        title: impl Fn() -> String + Copy + 'static,
         content: impl Fn() -> View + Copy + 'static,
     ) -> impl IntoElement {
         when(self.open, move || {
@@ -183,7 +220,7 @@ impl Surface {
             attr.minimizable = Some(false);
             attr.resizable = Some(!screen);
             attr.movable = Some(!screen);
-            attr.taskbar = Some(false);
+            attr.taskbar = Some(settings);
             attr.shadow = Some(false);
             attr.close_on_escape = Some(false);
             attr.close_on_blur = Some(false);
@@ -217,6 +254,15 @@ impl Surface {
                     (760., 560., Some(size(px(680.), px(480.))))
                 }
                 WindowKind::ScreenshotSelector => (0., 0., None),
+                WindowKind::ScreenshotTranslate => {
+                    if let Some(d) = desktop::displays().iter().find(|d| d.primary) {
+                        attr.max_size = Some(Some(size(
+                            d.visible_bounds.size.width,
+                            px(d.visible_bounds.size.height.0 * Self::SCREENSHOT_MAX_HEIGHT_RATIO),
+                        )));
+                    }
+                    (540., 380., Some(size(px(510.), px(312.))))
+                }
                 _ => (540., 380., Some(size(px(510.), px(312.)))),
             };
             attr.min_size = Some(min);

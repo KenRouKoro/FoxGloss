@@ -13,3 +13,4 @@ thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization"] }

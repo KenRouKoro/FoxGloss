@@ -1,7 +1,13 @@
 use super::*;
+use crate::i18n::Localize;
 use foxgloss_core::transport::HttpCompatConfig;
-use foxgloss_ocr::{PaddleOcrOnnx, WindowsOneOcrProbe, try_available_recognizer_languages};
-use std::path::Path;
+use foxgloss_llm::CancellationToken;
+use foxgloss_ocr::{
+    PADDLE_BUNDLED, PaddleInstallError, PaddleInstallProgress, PaddleOcrOnnx, WindowsOneOcrProbe,
+    install_paddle, paddle_runtime_present, try_available_recognizer_languages,
+};
+use nsh_core::element::{SignalEquals, signal_with};
+use std::path::{Path, PathBuf};
 
 fn chain(editor: Editor) -> View {
     let sources = editor.ocr;
@@ -19,10 +25,17 @@ fn chain(editor: Editor) -> View {
     fox::inset_group()
         .gap_2()
         .child(
-            fox::row()
-                .child(fox::label("默认源").w(px(80.)))
-                .child(view().flex_1().child(fox::pick(
-                    "默认 OCR 源",
+            fox::divider()
+                .title(editor.app.text_fn("默认源与回退链"))
+                .title_placement(fox::TitlePlacement::Left),
+        )
+        .child(
+            fox::space()
+                .size(fox::SpaceSize::Small)
+                .nowrap()
+                .child(fox::label(editor.app.text_fn("默认源")).flex_shrink_0())
+                .child(view().flex_1().min_w(px(0.)).child(fox::pick(
+                    editor.app.text_fn("默认 OCR 源"),
                     options,
                     move || default.get(),
                     move |id| {
@@ -36,13 +49,15 @@ fn chain(editor: Editor) -> View {
                     },
                 ))),
         )
-        .child(fox::sub("识别失败后依次尝试以下来源"))
+        .child(fox::sub(editor.app.text_fn("识别失败后依次尝试以下来源")))
         .child(each(
             move || ids.get(),
             String::clone,
             move |id, index| {
                 let key = id.get_untracked();
-                fox::row()
+                fox::space()
+                    .size(fox::SpaceSize::Small)
+                    .nowrap()
                     .child(
                         fox::label(move || {
                             sources
@@ -55,7 +70,7 @@ fn chain(editor: Editor) -> View {
                         .flex_1(),
                     )
                     .child(
-                        tool(Icon::ArrowUp, "上移", move || {
+                        tool(Icon::ArrowUp, editor.app.text_fn("上移"), move || {
                             let i = index.get_untracked();
                             ids.update(|v| v.swap(i, i - 1));
                         })
@@ -63,44 +78,53 @@ fn chain(editor: Editor) -> View {
                         .disabled(move || index.get() == 0),
                     )
                     .child(
-                        tool(Icon::ArrowDown, "下移", move || {
+                        tool(Icon::ArrowDown, editor.app.text_fn("下移"), move || {
                             let i = index.get_untracked();
                             ids.update(|v| v.swap(i, i + 1));
                         })
                         .test_id(&format!("down-{key}"))
                         .disabled(move || index.get() + 1 >= ids.with(Vec::len)),
                     )
-                    .child(tool(Icon::Remove, "移出回退链", move || {
-                        ids.update(|v| v.retain(|k| *k != id.get_untracked()))
-                    }))
+                    .child(tool(
+                        Icon::Remove,
+                        editor.app.text_fn("移出回退链"),
+                        move || ids.update(|v| v.retain(|k| *k != id.get_untracked())),
+                    ))
             },
         ))
 }
 
 fn local_status(app: AppStore) -> View {
-    let languages = signal("正在读取语言列表…".to_string());
-    let probe = signal("正在探测 OneOCR…".to_string());
+    let languages = signal(app.text("正在读取语言列表…"));
+    let probe = signal(app.text("正在探测 OneOCR…"));
+    // The worker has no NSH owner. Read signals and format results on the UI thread.
+    let language = app.language();
     let task = app.runtime().spawn_blocking(|| {
-        let languages = match try_available_recognizer_languages() {
-            Ok(langs) if langs.is_empty() => "未安装识别语言，请在 Windows 设置中添加语言包".into(),
-            Ok(langs) => langs
-                .into_iter()
-                .map(|l| format!("{} ({})", l.display_name, l.language_tag))
-                .collect::<Vec<_>>()
-                .join("、"),
-            Err(e) => e.to_string(),
-        };
-        let probe = match WindowsOneOcrProbe::new("oneocr").probe() {
-            Ok(dir) => format!("已找到 {}，当前仅支持探测", dir.display()),
-            Err(e) => e.to_string(),
-        };
-        (languages, probe)
+        (
+            try_available_recognizer_languages(),
+            WindowsOneOcrProbe::new("oneocr").probe(),
+        )
     });
     spawn(async move {
         match task.await {
             Ok((list, status)) => {
-                languages.set(list);
-                probe.set(status);
+                languages.set(match list {
+                    Ok(langs) if langs.is_empty() => {
+                        app.text("未安装识别语言，请在 Windows 设置中添加语言包")
+                    }
+                    Ok(langs) => langs
+                        .into_iter()
+                        .map(|l| {
+                            crate::i18n::ocr_language(language, &l.language_tag, &l.display_name)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(&app.text("、")),
+                    Err(e) => app.describe(&e),
+                });
+                probe.set(match status {
+                    Ok(dir) => app.message("已找到 {}，当前仅支持探测", &[&dir.display()]),
+                    Err(e) => app.describe(&e),
+                });
             }
             Err(e) => {
                 languages.set(e.to_string());
@@ -108,30 +132,182 @@ fn local_status(app: AppStore) -> View {
             }
         }
     });
-    fox::column()
-        .child(fox::label("Windows Media OCR 语言"))
-        .child(fox::sub(move || languages.get()))
-        .child(fox::label("Windows OneOCR"))
-        .child(fox::sub(move || probe.get()))
+    fox::inset_group().child(
+        form_grid(2)
+            .items_start()
+            .item(
+                fox::grid_item().child(
+                    fox::flex()
+                        .vertical()
+                        .nowrap()
+                        .size(fox::SpaceSize::Small)
+                        .child(
+                            fox::label(app.text_fn("Windows Media OCR 语言"))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(fox::sub(move || languages.get())),
+                ),
+            )
+            .item(
+                fox::grid_item().child(
+                    fox::flex()
+                        .vertical()
+                        .nowrap()
+                        .size(fox::SpaceSize::Small)
+                        .child(fox::label("Windows OneOCR").font_weight(FontWeight::SEMIBOLD))
+                        .child(fox::sub(move || probe.get())),
+                ),
+            ),
+    )
+}
+
+enum InstallStatus {
+    Idle,
+    Preparing,
+    Progress(PaddleInstallProgress),
+    Finished(Result<(), PaddleInstallError>),
+    Interrupted(tokio::task::JoinError),
+}
+
+/// Installation belongs to the settings window. Changing tabs or providers replaces
+/// the form, so the task must never capture signals owned by that form.
+#[derive(Clone, Copy)]
+pub(super) struct Installer {
+    dir: Signal<PathBuf>,
+    status: Signal<InstallStatus>,
+    running: Memo<bool>,
+    cancel: Stored<CancellationToken>,
+}
+
+impl Installer {
+    pub(super) fn new() -> Self {
+        let cancel = stored(CancellationToken::new());
+        cleanup(move || {
+            cancel.try_with(|token| token.cancel());
+        });
+        let status = signal_with(InstallStatus::Idle, SignalEquals::Never);
+        let running = computed(move || {
+            status.with(|s| matches!(s, InstallStatus::Preparing | InstallStatus::Progress(_)))
+        });
+        Self {
+            dir: signal(PathBuf::new()),
+            status,
+            running,
+            cancel,
+        }
+    }
+
+    fn message(self, app: AppStore, dir: &Path) -> String {
+        if self.dir.with(|current| current != dir) {
+            return String::new();
+        }
+        self.status.with(|s| match s {
+            InstallStatus::Idle => String::new(),
+            InstallStatus::Preparing => app.text("准备安装 PP-OCRv5…"),
+            InstallStatus::Progress(progress) => progress.localized(app.language()),
+            InstallStatus::Finished(Ok(())) => app.text("PP-OCRv5 已安装"),
+            InstallStatus::Finished(Err(e)) => e.localized(app.language()),
+            InstallStatus::Interrupted(e) => app.message("安装失败，{}", &[e]),
+        })
+    }
+
+    fn start(self, editor: Editor, d: Draft) {
+        if self.running.get_untracked() {
+            return;
+        }
+        let dir = model_dir(d);
+        d.put("/provider/model_dir", dir.to_string_lossy().to_string());
+        self.dir.set(dir.clone());
+        let cancel = self.cancel.get();
+        self.status.set(InstallStatus::Preparing);
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(16);
+        let mut task = editor.app.runtime().spawn(async move {
+            install_paddle(&dir, cancel, move |message| {
+                let _ = progress_tx.try_send(message);
+            })
+            .await
+        });
+        editor.owner.run(move || {
+            spawn(async move {
+                let result = loop {
+                    tokio::select! {
+                        biased;
+                        Some(message) = progress_rx.recv() => self.status.set(InstallStatus::Progress(message)),
+                        result = &mut task => break result,
+                    }
+                };
+                self.status.set(match result {
+                    Ok(result) => InstallStatus::Finished(result),
+                    Err(e) => InstallStatus::Interrupted(e),
+                });
+            })
+        });
+    }
+}
+
+fn model_dir(d: Draft) -> PathBuf {
+    PaddleOcrOnnx::resolve_model_dir(Path::new(&d.text("/provider/model_dir")))
 }
 
 fn provider(editor: Editor, d: Draft) -> View {
+    let installer = editor.installer;
     match d.text("/provider/kind").as_str() {
         "windows_media_ocr" => fox::column()
             .child(d.optional("语言代码（留空使用系统语言）", "/provider/language_tag")),
         "paddle_ocr_onnx" => fox::column()
             .child(d.field("PaddleOCR 模型目录", "/provider/model_dir"))
             .child(fox::sub(move || {
-                match PaddleOcrOnnx::check_model_dir(Path::new(&d.text("/provider/model_dir"))) {
-                    Ok(status) if status.models_ready() => "模型文件已就绪".into(),
-                    Ok(status) => format!("缺少文件  {}", status.missing_files.join("、")),
-                    Err(e) => e.to_string(),
+                // Invalidate the file check on completion, without probing on every progress event.
+                if installer.running.get() && installer.dir.get() == model_dir(d) {
+                    return String::new();
+                }
+                let dir = model_dir(d);
+                match PaddleOcrOnnx::check_model_dir(&dir) {
+                    Ok(status) if status.models_ready() && paddle_runtime_present(&dir) => d
+                        .app
+                        .message("模型与 ONNX Runtime 已就绪 · {}", &[&dir.display()]),
+                    Ok(status) if status.models_ready() => {
+                        d.app.text("模型文件已就绪，缺少 ONNX Runtime")
+                    }
+                    Ok(status) => d.app.message(
+                        "缺少文件  {}",
+                        &[&status.missing_files.join(&d.app.text("、"))],
+                    ),
+                    Err(e) => d.app.describe(&e),
                 }
             }))
+            .child(
+                fox::space()
+                    .size(fox::SpaceSize::Small)
+                    .nowrap()
+                    .child(
+                        fox::btn(
+                            move || {
+                                if installer.running.get() {
+                                    editor.app.text("正在安装…")
+                                } else {
+                                    editor.app.text("安装 PP-OCRv5")
+                                }
+                            },
+                            move || installer.start(editor, d),
+                        )
+                        .test_id("install-paddle")
+                        .disabled(move || {
+                            installer.running.get()
+                                || !PADDLE_BUNDLED && !cfg!(all(windows, target_arch = "x86_64"))
+                        }),
+                    )
+                    .child(
+                        fox::sub(move || installer.message(d.app, &model_dir(d)))
+                            .test_id("paddle-install-status")
+                            .flex_1()
+                            .min_w(px(0.)),
+                    ),
+            )
             .child(d.toggle("使用 DirectML 加速", "/provider/use_directml"))
-            .child(fox::sub(
+            .child(fox::sub(d.app.text_fn(
                 "需要 ONNX Runtime 1.18 或更高版本。可用 ORT_DYLIB_PATH 指定运行库。",
-            )),
+            ))),
         "vision_llm" => fox::column()
             .child(editor.model_pick(d, "/provider/model_profile_id", true))
             .child(d.optional("识别提示词", "/provider/prompt_override"))
@@ -139,9 +315,17 @@ fn provider(editor: Editor, d: Draft) -> View {
         "generic_http" => fox::column()
             .gap_2()
             .child(
-                fox::row()
-                    .child(d.field("HTTP 端点", "/provider/endpoint"))
-                    .child(d.field("方法", "/provider/method")),
+                form_grid(24)
+                    .item(
+                        fox::grid_item()
+                            .span_spec("16 s:18")
+                            .child(d.field("HTTP 端点", "/provider/endpoint")),
+                    )
+                    .item(
+                        fox::grid_item()
+                            .span_spec("8 s:6")
+                            .child(d.field("方法", "/provider/method")),
+                    ),
             )
             .child(d.key(editor.app, "/provider/secret_ref"))
             .child(d.json(
@@ -161,32 +345,38 @@ fn provider(editor: Editor, d: Draft) -> View {
                 "/provider/body_template",
             ))
             .child(
-                fox::row()
-                    .child(d.field("文字 JSONPath", "/provider/text_json_path"))
-                    .child(d.optional("坐标 JSONPath", "/provider/bbox_json_path")),
+                form_grid(fox::Responsive::new(1).s(2))
+                    .item(
+                        fox::grid_item()
+                            .child(d.field("文字 JSONPath", "/provider/text_json_path")),
+                    )
+                    .item(
+                        fox::grid_item()
+                            .child(d.optional("坐标 JSONPath", "/provider/bbox_json_path")),
+                    ),
             )
             .child(d.choose("HTTP 版本", "/provider/http_compat/version", models::HTTP))
             .child(d.optional("代理地址", "/provider/http_compat/proxy_url"))
             .child(
-                fox::row()
-                    .child(d.number(
+                form_grid(2)
+                    .item(fox::grid_item().child(d.number(
                         "连接超时（ms）",
                         "/provider/http_compat/connect_timeout_ms",
                         1,
                         600000,
-                    ))
-                    .child(d.number(
+                    )))
+                    .item(fox::grid_item().child(d.number(
                         "首字节超时（ms）",
                         "/provider/http_compat/first_byte_timeout_ms",
                         1,
                         600000,
-                    )),
+                    ))),
             )
             .child(d.toggle(
                 "HTTP/2 失败时回退到 HTTP/1.1",
                 "/provider/http_compat/fallback_to_http1_1",
             )),
-        _ => fox::column().child(fox::sub("OneOCR 仅提供本机探测")),
+        _ => fox::column().child(fox::sub(d.app.text_fn("OneOCR 仅提供本机探测"))),
     }
 }
 
@@ -194,7 +384,7 @@ fn source_form(editor: Editor, d: Draft) -> View {
     let current = move || d.id() == editor.default_ocr.get();
     let remove_from_chain = move || editor.chain.update(|v| v.retain(|id| *id != d.id()));
     let enabled = fox::toggle(
-        "启用",
+        editor.app.text_fn("启用"),
         move || d.get("/enabled") == true,
         move || {
             let enabled = d.get("/enabled") != true;
@@ -204,9 +394,9 @@ fn source_form(editor: Editor, d: Draft) -> View {
             }
         },
     )
-    .w(px(100.))
+    .flex_shrink_0()
     .disabled(current);
-    let append = fox::btn("加入回退链", move || {
+    let append = fox::btn(editor.app.text_fn("加入回退链"), move || {
         editor.chain.update(|v| v.push(d.id()))
     })
     .disabled(move || {
@@ -220,7 +410,7 @@ fn source_form(editor: Editor, d: Draft) -> View {
             )
         },
         move || {
-            tool(Icon::Trash, "删除来源", move || {
+            tool(Icon::Trash, editor.app.text_fn("删除来源"), move || {
                 remove_from_chain();
                 editor.ocr.remove(d);
             })
@@ -230,8 +420,10 @@ fn source_form(editor: Editor, d: Draft) -> View {
     fox::column()
         .gap_2()
         .child(
-            fox::row()
-                .child(d.field("来源名称", "/name"))
+            fox::flex()
+                .size(fox::SpaceSize::Small)
+                .align(fox::Align::End)
+                .child(d.field("来源名称", "/name").min_w(px(136.)))
                 .child(enabled)
                 .child(append)
                 .child(remove),
@@ -239,10 +431,10 @@ fn source_form(editor: Editor, d: Draft) -> View {
         .child(provider(editor, d))
 }
 
-pub(super) fn ocr(editor: Editor) -> View {
+pub(super) fn ocr(editor: Editor) -> fox::Flex {
     use foxgloss_core::ocr::{HttpOcrPayloadMode, OcrProfile, OcrProviderConfig};
     let sources = editor.ocr;
-    let add_vision = fox::btn("新增视觉模型源", move || {
+    let add_vision = fox::btn(editor.app.text_fn("新增视觉模型源"), move || {
         let model = editor
             .models
             .rows
@@ -263,7 +455,7 @@ pub(super) fn ocr(editor: Editor) -> View {
             provider
         }));
     });
-    let add_http = fox::btn("新增 HTTP 源", move || {
+    let add_http = fox::btn(editor.app.text_fn("新增 HTTP 源"), move || {
         let provider = OcrProviderConfig::GenericHttp {
             endpoint: String::new(),
             method: "POST".into(),
@@ -282,16 +474,29 @@ pub(super) fn ocr(editor: Editor) -> View {
             provider
         }));
     });
-    fox::column()
-        .gap_3()
+    fox::flex()
+        .vertical()
+        .nowrap()
+        .size(fox::SpaceSize::Large)
         .child(chain(editor))
         .child(
-            fox::row()
-                .child(sources.pick("OCR 配置"))
-                .child(add_vision)
-                .child(add_http),
+            fox::space()
+                .size(fox::SpaceSize::Small)
+                .child(sources.pick("OCR 配置").min_w(px(164.)))
+                .child(
+                    fox::space()
+                        .size(fox::SpaceSize::Small)
+                        .nowrap()
+                        .flex_shrink_0()
+                        .child(add_vision)
+                        .child(add_http),
+                ),
         )
         .child(sources.form(move |d| source_form(editor, d)))
-        .child(fox::line())
+        .child(
+            fox::divider()
+                .title(editor.app.text_fn("本机环境探测"))
+                .title_placement(fox::TitlePlacement::Left),
+        )
         .child(local_status(editor.app))
 }

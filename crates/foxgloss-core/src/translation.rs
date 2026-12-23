@@ -136,6 +136,11 @@ pub enum TranslationEvent {
         request_id: String,
         keywords: Vec<ExtractedKeyword>,
     },
+    /// 收到实际推理内容但不公开正文时，仅发送一次状态通知。
+    ReasoningStarted {
+        request_id: String,
+        item_id: Option<String>,
+    },
     ReasoningDelta {
         request_id: String,
         item_id: Option<String>,

@@ -86,6 +86,88 @@ pub enum ThemePalette {
     Koro,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    #[default]
+    System,
+    ZhCn,
+    En,
+    Ja,
+    Ko,
+    KoKp,
+    Ru,
+}
+
+impl UiLanguage {
+    pub fn resolved(self) -> Self {
+        match self {
+            Self::System => Self::from_system_locale(),
+            language => language,
+        }
+    }
+
+    pub fn from_system_locale() -> Self {
+        Self::from_locale_tag(&system_locale_tag())
+    }
+
+    pub(crate) fn from_locale_tag(tag: &str) -> Self {
+        let tag = tag.trim().to_ascii_lowercase();
+        let mut subtags = tag
+            .split(['.', '@', ':'])
+            .next()
+            .unwrap_or_default()
+            .split(['-', '_']);
+        match subtags.next() {
+            Some("zh") => Self::ZhCn,
+            Some("ja") => Self::Ja,
+            Some("ko") if subtags.any(|s| s == "kp") => Self::KoKp,
+            Some("ko") => Self::Ko,
+            Some("ru") => Self::Ru,
+            _ => Self::En,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn system_locale_tag() -> String {
+    use windows_sys::Win32::Globalization::{
+        GetUserDefaultLocaleName, GetUserDefaultUILanguage, LCIDToLocaleName,
+    };
+
+    let mut buffer = [0u16; 85];
+    // Windows lets people choose different display and regional formatting languages.
+    // A LANGID with the default sort order is also an LCID.
+    let mut length = unsafe {
+        LCIDToLocaleName(
+            u32::from(GetUserDefaultUILanguage()),
+            buffer.as_mut_ptr(),
+            buffer.len() as i32,
+            0,
+        )
+    };
+    if length <= 1 {
+        length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    }
+    if length > 1 {
+        String::from_utf16_lossy(&buffer[..length as usize - 1])
+    } else {
+        environment_locale_tag()
+    }
+}
+
+#[cfg(not(windows))]
+fn system_locale_tag() -> String {
+    environment_locale_tag()
+}
+
+fn environment_locale_tag() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
+        .into_iter()
+        .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "en-US".into())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -151,9 +233,11 @@ impl Default for OcrSettings {
 #[serde(default)]
 pub struct AppConfig {
     pub launch_at_startup: bool,
+    pub ui_language: UiLanguage,
     pub theme: ThemeConfig,
     pub keybindings: KeybindingsConfig,
     pub clipboard_watch: ClipboardWatchConfig,
+    pub auto_copy_ocr_text: bool,
     pub screenshot_mode: ScreenshotTranslateMode,
     pub ocr: OcrSettings,
     pub model_profiles: Vec<ModelProfile>,
@@ -166,9 +250,11 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             launch_at_startup: false,
+            ui_language: UiLanguage::System,
             theme: ThemeConfig::default(),
             keybindings: KeybindingsConfig::default(),
             clipboard_watch: ClipboardWatchConfig::default(),
+            auto_copy_ocr_text: true,
             screenshot_mode: ScreenshotTranslateMode::TextExtract,
             ocr: OcrSettings::default(),
             model_profiles: Vec::new(),

@@ -11,8 +11,9 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use crate::{AppStore, windows::Surface};
+use crate::{AppStore, i18n::Localize, windows::Surface};
 use foxgloss_overlay::{OverlayRenderer, PlaceholderOverlayRenderer, build_render_plan};
+use nsh_core::element::{SignalEquals, signal_with};
 use nsh_core::prelude::*;
 use tokio::sync::mpsc;
 
@@ -21,6 +22,7 @@ pub(crate) enum Stage {
     Idle,
     Recognizing,
     Translating,
+    Thinking,
 }
 
 #[derive(Clone, Copy)]
@@ -30,14 +32,15 @@ pub(crate) struct Translation {
     pub output: Signal<String>,
     pub thoughts: Signal<String>,
     pub protocol: Signal<String>,
-    pub status: Signal<String>,
-    pub error: Signal<String>,
+    pub status: Signal<&'static str>,
+    pub error: Signal<Option<Box<dyn Localize>>>,
     pub stage: Signal<Stage>,
     pub agent: Signal<String>,
     pub language: Signal<String>,
     pub mode: Signal<Option<ReasoningMode>>,
     pub expanded: Signal<bool>,
     pub show_thoughts: Signal<bool>,
+    pub thoughts_scroll: Stored<Option<ElementRef>>,
     pub copied: Signal<bool>,
     pub ocr_id: Signal<String>,
     pub capture: Stored<Option<Arc<CaptureRegion>>>,
@@ -54,14 +57,15 @@ impl Translation {
             output: signal(String::new()),
             thoughts: signal(String::new()),
             protocol: signal(String::new()),
-            status: signal(String::new()),
-            error: signal(String::new()),
+            status: signal(""),
+            error: signal_with(None, SignalEquals::Never),
             stage: signal(Stage::Idle),
             agent: signal(String::new()),
             language: signal(String::new()),
             mode: signal(None),
             expanded: signal(false),
             show_thoughts: signal(false),
+            thoughts_scroll: stored(None),
             copied: signal(false),
             ocr_id: signal(String::new()),
             capture: stored(None),
@@ -89,9 +93,13 @@ impl Translation {
         self.overlay.set(false);
     }
 
+    fn fail(self, error: impl Localize + 'static) {
+        self.error.set(Some(Box::new(error)));
+    }
+
     fn reset(self) {
-        self.error.set(String::new());
-        self.status.set(String::new());
+        self.error.set(None);
+        self.status.set("");
         self.output.set(String::new());
         self.thoughts.set(String::new());
         self.protocol.set(String::new());
@@ -102,7 +110,7 @@ impl Translation {
     pub fn stop(self) {
         self.surface.task.get().cancel();
         self.stage.set(Stage::Idle);
-        self.status.set("已停止".into());
+        self.status.set("已停止");
     }
 
     pub fn reasoning(self, app: AppStore) -> (ReasoningMode, bool) {
@@ -133,7 +141,7 @@ impl Translation {
         let text = self.source.get_untracked();
         if text.trim().is_empty() {
             self.expanded.set(true);
-            self.status.set("输入原文后翻译".into());
+            self.status.set("输入原文后翻译");
             return;
         }
         let agent_id = self.agent.get_untracked();
@@ -143,7 +151,7 @@ impl Translation {
                 .find(|a| a.id == agent_id)
                 .map(|a| a.batch_policy.clone())
         }) else {
-            self.error.set("请先在设置中添加模型和翻译 Agent".into());
+            self.fail("请先在设置中添加模型和翻译 Agent");
             return;
         };
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -154,7 +162,7 @@ impl Translation {
         request.reasoning_override = self.mode.get_untracked();
         let expose = self.reasoning(app).1;
         self.stage.set(Stage::Translating);
-        self.status.set("翻译中…".into());
+        self.status.set("翻译中…");
         let token = self.surface.begin();
         let worker_token = token.clone();
         let engine = app.engines.with(|e| e.translator.clone());
@@ -166,6 +174,7 @@ impl Translation {
         });
         app.owner.run(move || {
             spawn(async move {
+                let mut stream_error = None;
                 while let Some(event) = rx.recv().await {
                     if token.is_cancelled() {
                         return;
@@ -180,33 +189,77 @@ impl Translation {
                                 _ => transport_used,
                             })
                         }
-                        ReasoningDelta { delta, .. } if expose => {
-                            self.thoughts.update(|t| t.push_str(&delta))
+                        ReasoningStarted { .. } => self.mark_thinking(expose),
+                        ReasoningDelta { delta, .. } => {
+                            if !delta.trim().is_empty() {
+                                self.mark_thinking(expose);
+                            }
+                            if expose {
+                                self.thoughts.update(|t| t.push_str(&delta));
+                                self.scroll_thoughts();
+                            }
                         }
-                        ItemDelta { delta, .. } => {
-                            self.status.set(String::new());
+                        ItemDelta { delta, .. } if !delta.is_empty() => {
+                            self.show_thoughts.set(false);
+                            if self.output.with_untracked(String::is_empty) {
+                                self.stage.set(Stage::Translating);
+                                self.status.set("");
+                            }
                             self.output.update(|t| t.push_str(&delta));
                             self.copied.set(false);
                         }
                         ItemFinished {
                             translated_text, ..
-                        } => self.output.set(translated_text),
-                        Error { message, .. } => self.error.set(message),
+                        } => {
+                            self.show_thoughts.set(false);
+                            self.stage.set(Stage::Translating);
+                            self.status.set("");
+                            self.output.set(translated_text);
+                        }
+                        Error { message, .. } => {
+                            self.stage.set(Stage::Idle);
+                            self.status.set("");
+                            stream_error = Some(message);
+                        }
                         _ => {}
                     }
                 }
                 let result = job.await;
                 if !token.is_cancelled() {
                     self.stage.set(Stage::Idle);
-                    self.status.set(String::new());
+                    self.status.set("");
                     match result {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => self.error.set(e.to_string()),
-                        Err(e) => self.error.set(e.to_string()),
+                        Ok(Ok(())) => {
+                            if let Some(message) = stream_error {
+                                self.fail(message);
+                            }
+                        }
+                        Ok(Err(e)) => self.fail(e),
+                        Err(e) => self.fail(e),
                     }
                 }
             })
         });
+    }
+
+    fn mark_thinking(self, expose: bool) {
+        if self.stage.get_untracked() == Stage::Translating
+            && self.output.with_untracked(String::is_empty)
+        {
+            self.stage.set(Stage::Thinking);
+            self.status.set("");
+            if expose {
+                self.show_thoughts.set(true);
+            }
+        }
+    }
+
+    pub fn scroll_thoughts(self) {
+        if self.show_thoughts.get_untracked()
+            && let Some(scroll) = self.thoughts_scroll.get()
+        {
+            scroll.scroll_to_end(false);
+        }
     }
 
     pub fn recognize(self, app: AppStore, source: Option<String>) {
@@ -216,7 +269,7 @@ impl Translation {
         self.source.set(String::new());
         self.document.replace(None);
         self.stage.set(Stage::Recognizing);
-        self.status.set("正在识别文字…".into());
+        self.status.set("正在识别文字…");
         if let Some(id) = &source {
             self.ocr_id.set(id.clone());
         }
@@ -262,25 +315,31 @@ impl Translation {
                     return;
                 }
                 self.stage.set(Stage::Idle);
-                self.status.set(String::new());
+                self.status.set("");
                 match result {
                     Ok(Ok(doc)) => {
                         self.source.set(doc.full_text.clone());
                         self.ocr_id.set(doc.provider_id.clone());
+                        if !doc.full_text.trim().is_empty()
+                            && app.config.with_untracked(|c| c.auto_copy_ocr_text)
+                            && let Err(e) = app.desktop().write_clipboard_text(&doc.full_text)
+                        {
+                            log::warn!("自动复制 OCR 原文失败，{e}");
+                        }
                         if self.overlay.get_untracked() {
                             let region = self.capture.get().unwrap();
                             let plan =
                                 build_render_plan((*region).clone(), &doc, &Default::default());
-                            if let Err(e) = PlaceholderOverlayRenderer.render(&plan) {
-                                self.status.set(format!("{e}，请使用提字翻译"));
+                            if PlaceholderOverlayRenderer.render(&plan).is_err() {
+                                self.status.set("请切换到提字翻译");
                             }
                         } else {
                             self.translate(app);
                         }
                         self.document.replace(Some(doc));
                     }
-                    Ok(Err(e)) => self.error.set(e.to_string()),
-                    Err(e) => self.error.set(e.to_string()),
+                    Ok(Err(e)) => self.fail(e),
+                    Err(e) => self.fail(e),
                 }
             })
         });
@@ -293,7 +352,7 @@ impl Translation {
                 let next = self.copy_serial.get() + 1;
                 self.copy_serial.replace(next);
                 if original {
-                    self.status.set("已复制原文".into());
+                    self.status.set("已复制原文");
                 } else {
                     self.copied.set(true);
                 }
@@ -301,12 +360,12 @@ impl Translation {
                     if self.copy_serial.get() == next {
                         self.copied.set(false);
                         if self.status.get_untracked() == "已复制原文" {
-                            self.status.set(String::new());
+                            self.status.set("");
                         }
                     }
                 });
             }
-            Err(e) => self.error.set(e.to_string()),
+            Err(e) => self.fail(e),
         }
     }
 }

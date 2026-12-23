@@ -126,13 +126,10 @@ impl OcrRegistry {
             match self.recognize_with(id, region, opts, cancel.clone()).await {
                 Ok(doc) => return Ok(doc),
                 Err(OcrError::Cancelled) => return Err(OcrError::Cancelled),
-                Err(error) => failures.push(format!("{id} ({error})")),
+                Err(error) => failures.push((id.clone(), error)),
             }
         }
-        Err(OcrError::RecognitionFailed(format!(
-            "所有 OCR 源均失败，{}",
-            failures.join("，")
-        )))
+        Err(OcrError::AllSourcesFailed(failures))
     }
 }
 

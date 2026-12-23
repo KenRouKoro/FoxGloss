@@ -1,0 +1,168 @@
+# FoxGloss
+
+[English](README.md) | 简体中文
+
+基于 Rust、[FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh) 与 NSH 构建的 Windows 桌面翻译工具。程序常驻系统托盘，按需打开轻量悬浮窗，支持流式 LLM 翻译、截图 OCR 以及可配置的 HTTP/WebSocket 服务商。
+
+> **版本：** `0.1.0` · **平台：** Windows 10 及以上（x64） · **Rust：** `1.100.1`（Edition 2024） · **仓库：** [KenRouKoro/FoxGloss](https://github.com/KenRouKoro/FoxGloss) · **许可证：** [LGPL3-OC-1.0](#许可证)
+
+## 功能特性
+
+- **快译：** 在光标附近打开悬浮窗，用于手动输入、划词或剪贴板翻译。原文与思考过程分别折叠；按 `Enter` 重译，复制时仅写入译文。
+- **截图翻译：** 冻结光标所在显示器画面，按物理像素裁剪选区并执行 OCR，在上下分栏窗口中展示原文与流式译文。切换 OCR 识别源可复用裁剪图，按 `Ctrl+Enter` 重译，右键或按 `Esc` 取消。识别成功后默认自动复制原文（可在设置中关闭）。
+- **多服务商 LLM 翻译：** 支持 OpenAI Responses、OpenAI Chat Completions、DeepSeek、Qwen、Gemini、OpenAI 兼容接口及通用 HTTP/WebSocket 配置。支持使用当前未保存的地址与密钥拉取上游模型列表、测试连接并报告首字耗时、配置备用模型 ID 以及推理/思考参数。
+- **灵活的传输层：** 支持 `auto_ws_then_http`、`web_socket_only`、`http_sse_only` 三种模式，支持 HTTP/2 自动协商与 HTTP/1.1 回退、代理地址、连接与首字节超时、WebSocket 预热与心跳，以及 OpenAI Responses 和通用 JSONPath WebSocket 预设。
+- **批量策略与翻译 Agent：** 将可复用的提示词模板、术语表、推理模式覆盖以及批量执行策略（`single_prompt_packed` 或 `parallel_chunks`，多条目通过 NDJSON 映射回填）绑定到独立的翻译 Agent。
+- **多 OCR 源与回退链：** 内置开箱即用的 **Windows Media OCR**，同时支持可选的离线 **PaddleOCR ONNX**（PP-OCRv5 Mobile，CPU 或 DirectML）、**Vision LLM** OCR 以及基于 JSONPath 提取的**通用 HTTP** OCR。另提供 Windows 11 截图工具检测（`WindowsOneOcrProbe`）。当前识别源不可用时按配置的回退链依次尝试。
+- **系统托盘与窗口行为：** 以单实例模式驻留系统托盘。快译、选区与截图翻译窗口不显示在任务栏中，失焦后自动关闭（含 150 ms 宽限期），支持固定窗口；仅设置窗在打开期间显示任务栏图标。
+- **外观与多语言：** 支持跟随系统/明亮/暗黑外观、冰川（Glacier）与 Koro 两套配色、描边与无边框样式，以及减少动态效果。界面语言默认跟随 Windows 显示语言，内置简体中文、英语、日语、韩语、朝鲜语（DPRK）和俄语。
+- **凭据安全存储：** API Key 通过 `keyring` 保存在 Windows 凭据管理器中，配置文件仅保存 `secret_ref` 引用，不写入明文密钥。
+
+> **说明：** **原图覆写**渲染模块（`foxgloss-overlay`）目前仍为占位实现。已具备渲染计划构建与布局排序结构，将译文直接绘制回原图的功能尚未实现。
+
+## 运行与构建要求
+
+- **运行环境：** Windows 10 及以上（x64）。非 Windows 环境可执行库检查和单元测试，但桌面采集后端和应用入口需要 Windows。
+- **从源码构建：**
+  - Rust 工具链 `1.100.1`（已在 `rust-toolchain.toml` 中固定，Edition 2024）
+  - MSVC 构建工具与 Windows SDK（用于在 `windows-msvc` 目标上通过 `rc.exe` 嵌入程序图标）
+  - 同级目录下的 [FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh) 仓库（路径 `../FoxUI-nsh`）
+
+## 快速开始
+
+1. 启动 `foxgloss-app.exe`（或发行包中的 `FoxGloss.exe`），程序会常驻系统托盘。
+2. 通过托盘图标打开**设置**。
+3. 在**模型与传输**中添加模型配置，选择服务商（官方端点会自动填充），填写 API Key，可按需拉取上游模型列表并执行**保存并测试连接**。
+4. 在**翻译 Agent** 中创建 Agent 并绑定该模型，设为默认 Agent。
+5. 使用全局快捷键或托盘菜单触发划词或截图翻译。
+
+## 默认快捷键
+
+所有快捷键均可在**设置 → 常规与快捷键**中修改或清空，保存前会自动检查冲突。
+
+| 操作 | 默认快捷键 | 说明 |
+| --- | --- | --- |
+| 截图翻译 | `Alt+W` | 冻结当前显示器、框选区域、执行 OCR 并翻译 |
+| 划词翻译 | `Alt+E` | 在悬浮窗中翻译选中或复制的文本 |
+| 快译 | 未绑定 | 打开快译窗口直接输入待翻译内容 |
+| 原图覆写 | 未绑定 | 预留给截图原图覆写翻译 |
+| 设置 | 未绑定 | 打开设置窗口 |
+| 剪贴板监听 | 未绑定 | 开关剪贴板监听（可选双击复制触发） |
+
+## 配置说明
+
+设置文件以原子写入方式保存在：
+
+```text
+%APPDATA%\FoxGloss\config.json
+```
+
+API Key 与凭据不会写入 `config.json`；配置校验会拒绝内联明文凭据，要求通过 `secret_ref` 引用 Windows 凭据管理器中的密钥。
+
+设置窗口分为五个分页：
+
+- **常规与快捷键：** 界面语言、开机启动、明暗外观、配色方案、边框样式、减少动态效果、目标语言、剪贴板监听与双击复制间隔、OCR 原文自动复制以及全局快捷键。
+- **模型与传输：** 服务商选择、HTTP/WebSocket 端点、传输模式、HTTP/2 与代理配置、推理模式与协议格式、上游模型搜索、备用模型以及单模型连接测试。
+- **翻译 Agent：** 绑定模型、提示词模板、术语表、推理模式覆盖与批量策略限制（`max_items_per_chunk`、`max_chars_per_chunk`、`max_concurrency`）。
+- **OCR 引擎：** 默认识别源、回退链顺序、Windows Media OCR 语言、PaddleOCR ONNX 模型目录 / DirectML / 线程配置与 PP-OCRv5 安装入口、Vision LLM OCR 以及通用 HTTP OCR 与 JSONPath 提取规则。
+- **关于与许可：** 应用徽标、版本信息与许可证链接。
+
+点击**保存设置**或按 `Ctrl+S` 会统一校验并保存所有分页中的草稿。
+
+### 可选离线 OCR（PP-OCRv5 ONNX）
+
+Windows Media OCR 无需额外下载即可使用。如需启用离线 **PaddleOCR ONNX**：
+
+1. 打开**设置 → OCR 引擎**。
+2. 选择 **PaddleOCR ONNX**，点击 PP-OCRv5 安装按钮。
+   - 若构建时通过 `FOXGLOSS_PADDLE_BUNDLE` 内嵌了离线包，安装时会直接从内置资源解压。
+   - 否则会从固定版本发布源下载 PP-OCRv5 Mobile 模型资源（`oar-ocr` v0.3.0）与 ONNX Runtime（Windows x64 `v1.23.2`），校验文件大小和 SHA-256 后写入。
+3. 模型默认存放于 `%LOCALAPPDATA%\FoxGloss\models\pp-ocrv5`（仍兼容手工放在当前工作目录 `models/pp-ocrv5` 下的文件）。也可以手动指定包含以下文件的自定义目录：
+   - `pp-ocrv5_mobile_det.onnx`
+   - `pp-ocrv5_mobile_rec.onnx`
+   - `ppocrv5_dict.txt`
+
+ONNX Runtime 查找顺序：
+
+1. 通过 `ORT_DYLIB_PATH` 指定的路径，或程序同目录下的运行库。
+2. Windows x64 下模型目录中的 `onnxruntime.dll`（会校验固定大小与 SHA-256）。
+3. 系统默认动态库搜索路径中的 `onnxruntime.dll`。
+
+### 界面语言
+
+界面语言默认跟随 Windows 显示语言，支持：
+
+- 简体中文（`zh-CN`）
+- English（`en`）
+- 日本語（`ja`）
+- 한국어（`ko`）
+- 조선말 (DPRK)（`ko-KP`）
+- Русский（`ru`）
+
+语言资源位于 [`crates/foxgloss-app/src/i18n/`](crates/foxgloss-app/src/i18n/)。补充或修改文案时请保持 `{}` 占位符的数量与顺序一致，并原样保留 `{{source_lang}}` 等模板变量。其他语言中尚未翻译的条目会回退到英文。
+
+## 从源码构建
+
+FoxGloss 通过同级目录名 `FoxUI-nsh` 引用界面库（见 `Cargo.toml`、`nsh.json` 和 `crates/foxgloss-app/build.rs`），目录结构如下：
+
+```text
+parent/
+├── FoxGloss/
+└── FoxUI-nsh/
+```
+
+克隆主仓库与依赖仓库并执行构建：
+
+```powershell
+git clone https://github.com/KenRouKoro/FoxGloss.git FoxGloss
+git clone https://github.com/KenRouKoro/FoxUI-nsh.git FoxUI-nsh
+cd FoxGloss
+cargo build --release --locked
+```
+
+在 Windows MSVC 目标下，构建脚本会读取 `../FoxUI-nsh/assets/FoxDenLab.svg` 与冰川配色生成多尺寸程序图标（`16`–`256` px），并通过 `rc.exe` 链接到可执行文件中。
+
+如需在构建时将 PP-OCRv5 Mobile 与 ONNX Runtime 离线包直接嵌入程序，可在运行 `cargo build` 前设置环境变量 `FOXGLOSS_PADDLE_BUNDLE` 指向离线包路径。
+
+### 检查与测试
+
+```powershell
+cargo fmt -- --check
+cargo check --locked
+cargo test --locked
+```
+
+`crates/foxgloss-app/tests/desktop.rs` 使用 `nsh-testing` 运行无窗口界面测试；`foxgloss-llm` 与 `foxgloss-ocr` 包含针对 SSE、HTTP/2、WebSocket、模型拉取与 OCR 源的集成测试。
+
+## 工作区结构
+
+| Crate | 职责 |
+| --- | --- |
+| [`crates/foxgloss-app`](crates/foxgloss-app) | NSH 桌面应用、系统托盘、悬浮窗、设置界面与多语言资源（默认启用 `paddle-onnx`） |
+| [`crates/foxgloss-core`](crates/foxgloss-core) | 配置结构、原子写入、凭据管理器存储、快捷键校验、窗口策略与公共数据类型 |
+| [`crates/foxgloss-llm`](crates/foxgloss-llm) | 流式 LLM 翻译引擎（HTTP SSE、HTTP/2、WebSocket）、推理参数格式、批量策略与上游模型列表拉取 |
+| [`crates/foxgloss-ocr`](crates/foxgloss-ocr) | OCR 源注册表与回退链、Windows Media OCR、可选 PaddleOCR ONNX 与安装器、Vision LLM OCR、通用 HTTP OCR 及 Windows 11 OneOCR 检测 |
+| [`crates/foxgloss-capture`](crates/foxgloss-capture) | Windows 屏幕采集、DPI 感知物理像素裁剪、全局快捷键、选区处理与剪贴板监听 |
+| [`crates/foxgloss-overlay`](crates/foxgloss-overlay) | 面向后续原图覆写翻译的渲染计划构建与占位渲染接口 |
+
+界面布局、窗口行为、语言资源与动效规范见 [`DESIGN.md`](DESIGN.md)。
+
+## 许可证
+
+FoxGloss 采用 **LGPLv3 + Open Claude Clause（`LGPL3-OC-1.0`）**，SPDX 标识为 `LicenseRef-LGPL3-OpenClaude-1.0`。完整条款见 [`LICENSE`](LICENSE)、[在线许可证文本](https://license.foxdenlab.dev/licenses/lgpl3-oc-1.0/)或[许可证仓库](https://github.com/KenRouKoro/licenses)。
+
+该许可证以 GNU LGPLv3 和 GPLv3 为基础条款，并附加第一部分（Open Claude 互惠模型披露条款）。它**不是**标准 GNU LGPLv3/GPLv3，**不是** OSI 认证的开源许可证，亦与自由软件基金会（FSF）无关或未获其背书。
+
+### 第三方声明
+
+分发构建产物时，请保留 [`licenses/`](licenses/) 与 [FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh) 中的相关声明：
+
+| 组件 / 资源 | 许可证 | 声明文件 |
+| --- | --- | --- |
+| [FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh)（界面库与主题） | `LGPL-3.0-only` | [`LICENSE`](https://github.com/KenRouKoro/FoxUI-nsh/blob/main/LICENSE) |
+| IBM Plex Sans SC（内嵌字体） | SIL Open Font License 1.1 | [`IBMPlexSansSC-LICENSE.txt`](https://github.com/KenRouKoro/FoxUI-nsh/blob/main/fonts/IBMPlexSansSC-LICENSE.txt) |
+| Departure Mono（内嵌字体） | SIL Open Font License 1.1 | [`DepartureMono-LICENSE.txt`](https://github.com/KenRouKoro/FoxUI-nsh/blob/main/fonts/DepartureMono-LICENSE.txt) |
+| Google Material Icons Outlined | Apache-2.0 | [`icons/LICENSE`](https://github.com/KenRouKoro/FoxUI-nsh/blob/main/icons/LICENSE) |
+| PP-OCRv5 / OAR-OCR | Apache-2.0 | [`licenses/PP-OCRv5-OAR-OCR-Apache-2.0.txt`](licenses/PP-OCRv5-OAR-OCR-Apache-2.0.txt) |
+| ONNX Runtime | MIT | [`licenses/ONNX-Runtime-LICENSE.txt`](licenses/ONNX-Runtime-LICENSE.txt) |
+| `unicode-ident` | `(MIT OR Apache-2.0) AND Unicode-3.0` | [`licenses/Unicode-3.0.txt`](licenses/Unicode-3.0.txt) |

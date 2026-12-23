@@ -49,12 +49,30 @@ impl PaddleOcrOnnx {
     ) -> Self {
         Self {
             id: id.into(),
-            model_dir: model_dir.into(),
+            model_dir: Self::resolve_model_dir(&model_dir.into()),
             use_directml,
             threads,
             #[cfg(feature = "paddle-onnx")]
             engine: Default::default(),
         }
+    }
+
+    /// 保留手工放入旧工作目录的模型，其余默认安装到稳定的用户目录。
+    pub fn resolve_model_dir(dir: &Path) -> PathBuf {
+        if dir == Path::new("models/pp-ocrv5")
+            && let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+            && base.is_absolute()
+        {
+            let local = base.join("FoxGloss").join(dir);
+            if local.is_dir()
+                || !PADDLE_MODEL_FILES
+                    .iter()
+                    .any(|file| dir.join(file).is_file())
+            {
+                return local;
+            }
+        }
+        dir.to_owned()
     }
 
     pub fn model_status(&self) -> Result<PaddleModelStatus, OcrUnavailableReason> {
@@ -144,7 +162,7 @@ impl OcrProvider for PaddleOcrOnnx {
 
 #[cfg(feature = "paddle-onnx")]
 mod onnx {
-    use std::{env, time::Instant};
+    use std::time::Instant;
 
     use image::RgbImage;
     use oar_ocr::{
@@ -158,16 +176,8 @@ mod onnx {
     impl PaddleOcrOnnx {
         pub(super) fn session(&self) -> Result<OrtSessionConfig, OcrUnavailableReason> {
             self.check_models()?;
-            let lib = env::var_os("ORT_DYLIB_PATH").unwrap_or_else(|| {
-                format!(
-                    "{}onnxruntime{}",
-                    env::consts::DLL_PREFIX,
-                    env::consts::DLL_SUFFIX
-                )
-                .into()
-            });
-            // init_from 加载并检查动态库版本。oar-ocr 在首次建模时创建共享环境。
-            ort::init_from(lib).map_err(|e| OcrUnavailableReason::MissingRuntime(e.to_string()))?;
+            crate::install::init_runtime(&self.model_dir)
+                .map_err(|e| OcrUnavailableReason::MissingRuntime(e.to_string()))?;
             let mut config = OrtSessionConfig::new();
             if let Some(threads) = self.threads {
                 config = config.with_intra_threads(threads);

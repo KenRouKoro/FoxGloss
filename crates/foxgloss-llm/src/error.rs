@@ -25,6 +25,10 @@ pub enum LlmError {
     Protocol(String),
     #[error("服务端返回错误，{0}")]
     Remote(String),
+    #[error("服务端取消了生成")]
+    GenerationCancelled,
+    #[error("生成中断，{0}")]
+    GenerationInterrupted(String),
     #[error("解析响应失败，{0}")]
     Parse(String),
     #[error("已取消翻译")]

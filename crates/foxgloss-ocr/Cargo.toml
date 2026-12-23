@@ -5,7 +5,7 @@ edition.workspace = true
 license-file.workspace = true
 
 [features]
-paddle-onnx = ["dep:image", "dep:oar-ocr", "dep:ort"]
+paddle-onnx = ["dep:image", "dep:oar-ocr", "dep:ort", "dep:sha2", "dep:tempfile", "dep:zip", "dep:thiserror"]
 
 [dependencies]
 foxgloss-core.workspace = true
@@ -21,6 +21,10 @@ tokio-util = "0.7"
 image = { version = "0.25", optional = true, default-features = false }
 oar-ocr = { version = "0.12", optional = true, default-features = false, features = ["directml"] }
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic", "api-18"] }
+sha2 = { version = "0.11", optional = true }
+tempfile = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 log = "0.4"

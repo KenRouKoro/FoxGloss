@@ -25,13 +25,42 @@ fn key_spec(e: &KeyEvent) -> Result<HotkeySpec, HotkeyError> {
 }
 
 fn bindings(app: AppStore) -> View {
-    let mut list = fox::column().gap_2();
+    let available = signal(0_f32);
+    let metrics = computed(move || {
+        let font = format!("{}px \"{}\"", 13. * font_scale(), fox::SANS);
+        let longest = ACTIONS
+            .iter()
+            .map(|(_, name)| measure_text(&font, &app.text(name)).0)
+            .fold(0.0_f32, f32::max);
+        let button = |text: &str| {
+            (measure_text(&format!("600 {font}"), text).0 + text.chars().count() as f32 * 0.26)
+                .ceil()
+                + 22.
+        };
+        let longest_key = app.config.with(|c| {
+            c.keybindings
+                .bindings
+                .values()
+                .flatten()
+                .map(|key| button(&key.to_string()))
+                .fold(button(&app.text("未绑定")), f32::max)
+        });
+        let preferred = longest_key.clamp(120., 240.);
+        let remaining = available.get() - longest.ceil() - button(&app.text("清空")) - 18.;
+        let width = remaining.min(184.).max(preferred);
+        (width, width < button(&app.text("请按组合键")))
+    });
+    let mut list = fox::flex().vertical().nowrap().size(fox::SpaceSize::Small);
     for (id, label) in ACTIONS {
         let recording = move || app.recording.get() == Some(id);
         let recording_area = element_ref();
         let title = move || {
             if recording() {
-                "请按组合键".to_string()
+                app.text(if metrics.get().1 {
+                    "按组合键"
+                } else {
+                    "请按组合键"
+                })
             } else {
                 app.config.with(|c| {
                     c.keybindings
@@ -39,16 +68,19 @@ fn bindings(app: AppStore) -> View {
                         .get(&id)
                         .and_then(Option::as_ref)
                         .map(ToString::to_string)
-                        .unwrap_or_else(|| "未绑定".into())
+                        .unwrap_or_else(|| app.text("未绑定"))
                 })
             }
         };
         let conflict = move || app.hotkey_errors.with(|errors| errors.contains_key(&id));
-        let row = fox::row()
-            .child(fox::label(label).flex_1())
+        let row = fox::space()
+            .size(fox::SpaceSize::Small)
+            .nowrap()
+            .child(fox::label(app.text_fn(label)).flex_1().min_w(px(0.)))
             .child(
                 view()
-                    .w(px(184.))
+                    .w(move || px(metrics.get().0))
+                    .flex_shrink_0()
                     .element_ref(&recording_area)
                     .focusable(recording)
                     .capture_keys(move || {
@@ -80,7 +112,12 @@ fn bindings(app: AppStore) -> View {
                             request_animation_frame(move |_| recording_area.focus());
                         })
                         .test_id(&format!("record-{id:?}"))
-                        .accessibility_label(format!("录制{label}"))
+                        .tooltip(fox::hint(title).max_w(px(360.)))
+                        .accessibility_label(move || {
+                            Some(SharedString::from(
+                                app.message("录制{}", &[&app.text(label)]),
+                            ))
+                        })
                         .style_when(conflict, |s| {
                             s.border_color(|| theme().destructive)
                                 .text_color(|| theme().destructive)
@@ -88,32 +125,43 @@ fn bindings(app: AppStore) -> View {
                     ),
             )
             .child(
-                fox::btn("清空", move || {
+                fox::btn(app.text_fn("清空"), move || {
                     app.recording.set(None);
                     let mut keys = app.config.get_untracked().keybindings;
                     keys.bindings.insert(id, None);
                     app.assign(keys);
                 })
-                .accessibility_label(format!("清空{label}")),
+                .accessibility_label(move || {
+                    Some(SharedString::from(
+                        app.message("清空{}", &[&app.text(label)]),
+                    ))
+                }),
             );
         list = list.child(row).child(when(conflict, move || {
             fox::sub(move || {
                 app.hotkey_errors
-                    .with(|m| m.get(&id).cloned().unwrap_or_default())
+                    .with(|m| m.get(&id).map(|e| e.text(app)).unwrap_or_default())
             })
             .text_color(|| theme().destructive)
         }));
     }
-    list.child(
-        fox::btn("恢复默认快捷键", move || {
-            app.recording.set(None);
-            app.assign(KeybindingsConfig::default());
+    view()
+        .min_w(px(0.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            available.set(bounds.size.width.0);
         })
-        .self_end(),
-    )
+        .child(
+            list.child(fox::flex().justify(fox::Justify::End).child(fox::btn(
+                app.text_fn("恢复默认快捷键"),
+                move || {
+                    app.recording.set(None);
+                    app.assign(KeybindingsConfig::default());
+                },
+            ))),
+        )
 }
 
-fn theme_controls(app: AppStore) -> View {
+fn theme_controls(app: AppStore) -> fox::Flex {
     let choose = move |appearance| match app.change(|c| c.theme.appearance = appearance) {
         Ok(()) => match appearance {
             ThemeAppearance::System => set_color_scheme(Appearance::System),
@@ -144,35 +192,51 @@ fn theme_controls(app: AppStore) -> View {
         }),
         Err(e) => app.notice.set(e),
     };
-    fox::row()
+    fox::flex()
+        .size(fox::SpaceSize::Small)
+        .align(fox::Align::Center)
         .child(
-            fox::theme_toggle(dark, move |d| {
-                choose(if d {
-                    ThemeAppearance::Dark
-                } else {
-                    ThemeAppearance::Light
-                })
-            })
-            .test_id("theme"),
+            fox::space()
+                .size(fox::SpaceSize::Small)
+                .nowrap()
+                .child(
+                    fox::theme_toggle_with_titles(
+                        dark,
+                        move |d| {
+                            choose(if d {
+                                ThemeAppearance::Dark
+                            } else {
+                                ThemeAppearance::Light
+                            })
+                        },
+                        app.text_fn("切换到明亮模式"),
+                        app.text_fn("切换到暗黑模式"),
+                    )
+                    .test_id("theme"),
+                )
+                .child(fox::btn(app.text_fn("跟随系统"), move || {
+                    choose(ThemeAppearance::System)
+                })),
         )
-        .child(fox::btn("跟随系统", move || {
-            choose(ThemeAppearance::System)
-        }))
         .child(
             fox::segments(|| 2, move || usize::from(borderless()))
                 .flex_1()
+                .min_w(|| px(160. * font_scale().max(1.)))
                 .child(fox::segment_tab(
-                    "描边",
+                    app.text_fn("描边"),
                     move || !borderless(),
                     move || frame(ThemeFrame::Outlined),
                 ))
-                .child(fox::segment_tab("无边框", borderless, move || {
-                    frame(ThemeFrame::Borderless)
-                })),
+                .child(fox::segment_tab(
+                    app.text_fn("无边框"),
+                    borderless,
+                    move || frame(ThemeFrame::Borderless),
+                )),
         )
         .child(
             fox::segments(|| 2, move || usize::from(koro()))
                 .flex_1()
+                .min_w(|| px(112. * font_scale().max(1.)))
                 .child(fox::segment_tab(
                     "Glacier",
                     move || !koro(),
@@ -184,47 +248,75 @@ fn theme_controls(app: AppStore) -> View {
         )
 }
 
-pub(super) fn general(app: AppStore) -> View {
+pub(super) fn general(app: AppStore) -> fox::Flex {
     let save = move |result: Result<(), String>| app.notice.set(result.err().unwrap_or_default());
     let startup = move || app.config.with(|c| c.launch_at_startup);
-    fox::column()
-        .gap_3()
+    let picker_width = computed(move || language_width(app).clamp(184., 300.));
+    let language_field = move || view().w(move || px(picker_width.get())).flex_shrink_0();
+    let double_copy_width = computed(move || {
+        let font = format!("{}px \"{}\"", 13. * font_scale(), fox::SANS);
+        measure_text(&font, &app.text("仅双击 Ctrl+C 时翻译"))
+            .0
+            .ceil()
+            + 64.
+    });
+    let ui_language = move || {
+        app.config.with(|c| {
+            serde_json::to_string(&c.ui_language)
+                .expect("UI language is always serializable")
+                .trim_matches('"')
+                .to_owned()
+        })
+    };
+    fox::flex()
+        .vertical()
+        .nowrap()
+        .size(fox::SpaceSize::Large)
         .child(theme_controls(app))
         .child(
             fox::inset_group()
-                .gap_1()
-                .child(fox::toggle("开机自启", startup, move || {
-                    let enabled = !startup();
-                    app.owner.run(move || {
-                        spawn(async move {
-                            match desktop::set_launch_at_login(enabled).await {
-                                Ok(()) => {
-                                    if let Err(e) = app.change(|c| c.launch_at_startup = enabled) {
-                                        app.notice.set(
-                                            match desktop::set_launch_at_login(!enabled).await {
-                                                Ok(()) => e,
-                                                Err(undo) => {
-                                                    format!("{e}，还原开机自启失败，{undo}")
-                                                }
-                                            },
-                                        );
-                                    }
-                                }
-                                Err(e) => app.notice.set(e.to_string()),
-                            }
-                        })
-                    });
-                }))
+                .gap_2()
                 .child(fox::toggle(
-                    "剪贴板监听",
+                    app.text_fn("开机自启"),
+                    startup,
+                    move || {
+                        let enabled = !startup();
+                        app.owner.run(move || {
+                            spawn(async move {
+                                match desktop::set_launch_at_login(enabled).await {
+                                    Ok(()) => {
+                                        if let Err(e) =
+                                            app.change(|c| c.launch_at_startup = enabled)
+                                        {
+                                            app.notice.set(
+                                                match desktop::set_launch_at_login(!enabled).await {
+                                                    Ok(()) => e,
+                                                    Err(undo) => app.message(
+                                                        "{}，还原开机自启失败，{}",
+                                                        &[&e, &undo],
+                                                    ),
+                                                },
+                                            );
+                                        }
+                                    }
+                                    Err(e) => app.notice.set(e.to_string()),
+                                }
+                            })
+                        });
+                    },
+                ))
+                .child(fox::toggle(
+                    app.text_fn("剪贴板监听"),
                     move || app.config.with(|c| c.clipboard_watch.enabled),
                     move || app.dispatch(ActionId::ToggleClipboardWatch),
                 ))
                 .child(
-                    fox::row()
+                    fox::space()
+                        .size(fox::SpaceSize::Small)
+                        .justify(fox::Justify::End)
                         .child(
                             fox::toggle(
-                                "仅双击 Ctrl+C 时翻译",
+                                app.text_fn("仅双击 Ctrl+C 时翻译"),
                                 move || app.config.with(|c| c.clipboard_watch.double_copy_enabled),
                                 move || {
                                     save(app.change(|c| {
@@ -233,11 +325,12 @@ pub(super) fn general(app: AppStore) -> View {
                                     }))
                                 },
                             )
-                            .flex_1(),
+                            .flex_1()
+                            .min_w(move || px(double_copy_width.get().min(360.))),
                         )
                         .child(
                             fox::number(
-                                "双击间隔",
+                                app.text_fn("双击间隔"),
                                 || (100, 3000, 50),
                                 move || {
                                     app.config
@@ -253,15 +346,58 @@ pub(super) fn general(app: AppStore) -> View {
                             .w(px(124.)),
                         ),
                 )
-                .child(fox::row().child(fox::label("默认目标语言").flex_1()).child(
-                    view().w(px(150.)).child(fox::choose(
-                        "默认目标语言",
-                        super::super::translate::LANGUAGES,
-                        move || app.config.with(|c| c.target_lang.clone()),
-                        move |v| save(app.change(|c| c.target_lang = v)),
-                    )),
-                )),
+                .child(
+                    fox::toggle(
+                        app.text_fn("截图识别后自动复制原文"),
+                        move || app.config.with(|c| c.auto_copy_ocr_text),
+                        move || save(app.change(|c| c.auto_copy_ocr_text = !c.auto_copy_ocr_text)),
+                    )
+                    .test_id("auto-copy-ocr"),
+                )
+                .child(
+                    fox::space()
+                        .size(fox::SpaceSize::Small)
+                        .nowrap()
+                        .child(fox::label(app.text_fn("界面语言")).flex_1().min_w(px(0.)))
+                        .child(language_field().child(fox::pick(
+                            app.text_fn("界面语言"),
+                            move || app.language_options(),
+                            ui_language,
+                            move |value| {
+                                let parsed =
+                                    serde_json::from_str::<UiLanguage>(&format!("\"{value}\""))
+                                        .unwrap_or_default();
+                                save(app.change(|c| c.ui_language = parsed));
+                            },
+                        ))),
+                )
+                .child(fox::divider())
+                .child(
+                    fox::space()
+                        .size(fox::SpaceSize::Small)
+                        .nowrap()
+                        .child(
+                            fox::label(app.text_fn("默认目标语言"))
+                                .flex_1()
+                                .min_w(px(0.)),
+                        )
+                        .child(language_field().child(fox::pick(
+                            app.text_fn("默认目标语言"),
+                            move || {
+                                crate::i18n::LANGUAGES
+                                    .iter()
+                                    .map(|(key, label)| (key.to_string(), app.text(label)))
+                                    .collect()
+                            },
+                            move || app.config.with(|c| c.target_lang.clone()),
+                            move |v| save(app.change(|c| c.target_lang = v)),
+                        ))),
+                ),
         )
-        .child(fox::label("全局快捷键").font_weight(FontWeight::SEMIBOLD))
+        .child(
+            fox::divider()
+                .title(app.text_fn("全局快捷键"))
+                .title_placement(fox::TitlePlacement::Left),
+        )
         .child(bindings(app))
 }

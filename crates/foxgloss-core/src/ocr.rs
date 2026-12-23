@@ -136,6 +136,8 @@ pub enum OcrError {
     InvalidResponse(String),
     #[error("文字识别失败，{0}")]
     RecognitionFailed(String),
+    #[error("所有 OCR 源均失败，{}", .0.iter().map(|(id, e)| format!("{id} ({e})")).collect::<Vec<_>>().join("、"))]
+    AllSourcesFailed(Vec<(String, OcrError)>),
     #[error("未识别到文字")]
     NoText,
     #[error("已取消文字识别")]

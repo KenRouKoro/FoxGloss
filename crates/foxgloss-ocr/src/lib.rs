@@ -10,6 +10,8 @@
 mod document;
 mod generic;
 mod http;
+#[cfg(feature = "paddle-onnx")]
+mod install;
 mod media;
 mod oneocr;
 mod paddle;
@@ -25,6 +27,11 @@ pub use tokio_util::sync::CancellationToken;
 
 pub use document::{cluster_lines, encode_png};
 pub use generic::GenericHttpOcr;
+#[cfg(feature = "paddle-onnx")]
+pub use install::{
+    PADDLE_BUNDLED, PaddleInstallError, PaddleInstallProgress, install_paddle,
+    paddle_runtime_present,
+};
 pub use media::{
     RecognizerLanguage, WindowsMediaOcr, WordBox, available_recognizer_languages,
     try_available_recognizer_languages,

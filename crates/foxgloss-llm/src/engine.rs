@@ -334,7 +334,7 @@ impl TranslationEngine for LlmEngine {
                 _ = cancel.cancelled() => return Err(LlmError::Cancelled),
                 Some(event) = rx.recv() => match event {
                     Event::Started{transport_used:name,..} => transport_used = name,
-                    Event::ItemDelta{..} | Event::ReasoningDelta{..} => return Ok(ConnectionTest{transport_used,ttft:start.elapsed()}),
+                    Event::ItemDelta{..} | Event::ReasoningDelta{..} | Event::ReasoningStarted{..} => return Ok(ConnectionTest{transport_used,ttft:start.elapsed()}),
                     _ => {}
                 },
                 result = &mut send => {

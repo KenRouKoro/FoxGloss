@@ -29,7 +29,7 @@ pub use unsupported::UnsupportedPlatformBackend;
 #[cfg(windows)]
 pub use win::{WindowsBackend, WindowsHotkeys};
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CaptureError {
     #[error("没有可用的显示器")]
     NoMonitors,

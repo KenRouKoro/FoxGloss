@@ -6,6 +6,7 @@
 //!
 //! 并发 Responses WS 使用 stream_id 区分分块。只支持顺序响应的服务可将
 //! max_concurrency 设为 1。只有一个分块时，BatchFinished 才携带可续用的响应 ID。
+pub mod catalog;
 mod engine;
 mod error;
 mod frame;

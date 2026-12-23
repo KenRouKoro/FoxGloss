@@ -97,7 +97,7 @@ impl Decoder {
             "response.incomplete" => return Err(remote(&data["response"]["incomplete_details"])),
             "response.refusal.delta" => return Err(remote(&data["delta"])),
             "" | "message" => return Err(LlmError::Parse("Responses 帧缺少事件类型".into())),
-            "response.cancelled" => return Err(LlmError::Remote("服务端取消了生成".into())),
+            "response.cancelled" => return Err(LlmError::GenerationCancelled),
             _ if kind.starts_with("response.") => {} // 生命周期事件不包含译文。
             _ => return Err(LlmError::Protocol(format!("未知 Responses 事件 {kind}"))),
         }
@@ -118,9 +118,9 @@ impl Decoder {
         if !delta.is_object() && choice["finish_reason"].is_null() {
             return Err(LlmError::Parse("Chat 响应缺少 delta".into()));
         }
-        for key in ["reasoning_content", "reasoning"] {
-            if !delta[key].is_null() {
-                frame.parts.push(Part::Reasoning(text(&delta[key])?));
+        for key in ["reasoning_content", "reasoning", "thinking", "think"] {
+            if let Some(s) = delta[key].as_str().filter(|s| !s.is_empty()) {
+                frame.parts.push(Part::Reasoning(s));
                 break;
             }
         }
@@ -129,7 +129,7 @@ impl Decoder {
         }
         match choice["finish_reason"].as_str() {
             Some("stop") => self.chat_finished = true,
-            Some(reason) => return Err(LlmError::Remote(format!("生成中断，{reason}"))),
+            Some(reason) => return Err(LlmError::GenerationInterrupted(reason.into())),
             None => {}
         }
         Ok(frame)
@@ -164,7 +164,7 @@ impl Decoder {
         }
         match candidate["finishReason"].as_str() {
             Some("STOP") => frame.done = true,
-            Some(reason) => return Err(LlmError::Remote(format!("生成中断，{reason}"))),
+            Some(reason) => return Err(LlmError::GenerationInterrupted(reason.into())),
             None if candidate.is_null() => {
                 return Err(LlmError::Parse("Gemini 响应缺少候选项".into()));
             }

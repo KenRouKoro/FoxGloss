@@ -17,7 +17,7 @@ use nsh_core::{
     prelude::*,
 };
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{Headless, TouchAction, TouchPointer};
+use nsh_testing::{Headless, Screen, TouchAction, TouchPointer};
 use std::{
     cell::RefCell,
     sync::{
@@ -41,6 +41,7 @@ struct Device {
     warms: AtomicUsize,
     next_selection: Mutex<Option<SelectionOutcome>>,
     next_reply: Mutex<Option<Result<String, LlmError>>>,
+    pause_thinking: Mutex<Option<Arc<tokio::sync::Notify>>>,
     probe_failure: Mutex<Option<LlmError>>,
     keys: Mutex<KeybindingsConfig>,
 }
@@ -92,9 +93,19 @@ impl TranslationEngine for Device {
             },
         ];
         for event in events {
+            let thinking = matches!(event, TranslationEvent::ReasoningDelta { .. });
             sink.send(event)
                 .await
                 .map_err(|_| LlmError::ReceiverClosed)?;
+            if thinking {
+                let pause = self.pause_thinking.lock().unwrap().take();
+                if let Some(pause) = pause {
+                    tokio::select! {
+                        _ = token.cancelled() => return Err(LlmError::Cancelled),
+                        _ = pause.notified() => {}
+                    }
+                }
+            }
         }
         token.cancelled().await;
         Err(LlmError::Cancelled)
@@ -273,7 +284,7 @@ impl Session {
                 }),
                 runtime: tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
-                    .enable_time()
+                    .enable_all()
                     .build()
                     .unwrap(),
                 config_path: path.clone(),
@@ -304,15 +315,105 @@ fn assert_visible(app: &Headless, id: &str) -> Test {
         .screen()
         .layout(id)?
         .ok_or_else(|| format!("未找到 {id}"))?;
+    // At fractional display scaling NSH's exact intersection comparison can report a
+    // rounding difference (e.g. (250 + 127.333336) - 250) as a clipped control.
+    if layout.clipped {
+        let nodes = app.screen().layout_nodes();
+        let target = app.screen().id(id)?;
+        let mut parent = nodes.iter().find(|node| node.id == target).unwrap().parent;
+        while let Some(ancestor) = nodes.iter().find(|node| node.id == parent) {
+            if ancestor.clips || ancestor.scroll.is_some() {
+                let visible = ancestor.bounds.intersect(&layout.bounds);
+                assert!(
+                    (visible.size.width.0 - layout.bounds.size.width.0).abs() < 0.001
+                        && (visible.size.height.0 - layout.bounds.size.height.0).abs() < 0.001,
+                    "{id} {layout:?} clipped by {:?}",
+                    ancestor.bounds
+                );
+            }
+            parent = ancestor.parent;
+        }
+    }
     assert!(
-        !layout.clipped && !layout.hidden && layout.bounds.size.height.0 > 0.,
+        !layout.hidden && layout.bounds.size.height.0 > 0. && layout.bounds.size.width.0 > 0.,
         "{id} {layout:?}"
     );
     Ok(())
 }
 
+fn horizontal_bounds(app: &Headless, target: &str) -> Result<(f32, f32), String> {
+    assert_visible(app, target)?;
+    let bounds = app.screen().layout(target)?.unwrap().bounds;
+    Ok((bounds.origin.x.0, bounds.origin.x.0 + bounds.size.width.0))
+}
+
+fn assert_row_fits(app: &Headless, width: f32, targets: &[&str]) -> Test {
+    let mut previous = 0.;
+    for target in targets {
+        let (left, right) = horizontal_bounds(app, target)?;
+        assert!(
+            left >= previous - 0.5 && right <= width + 0.5,
+            "{target} spans {left}..{right}, expected within {previous}..{width}"
+        );
+        previous = right;
+    }
+    Ok(())
+}
+
+fn assert_sidebar_fits(app: &Headless) -> Test {
+    use nsh_core::{ApproxTextEngine, TextEngine};
+    let nodes = app.screen().layout_nodes();
+    for index in 0..5 {
+        let (left, right) = horizontal_bounds(app, &format!("id:tab-{index}"))?;
+        let id = format!("tab-label-{index}");
+        let (start, end) = horizontal_bounds(app, &format!("id:{id}"))?;
+        let label = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(&id))
+            .and_then(|node| node.text.as_ref())
+            .unwrap();
+        let measured = ApproxTextEngine.measure(&ApproxTextEngine.prepare(&label.text), None);
+        assert!(
+            start >= left && end <= right && measured.width.0 <= label.content.size.width.0 + 1.,
+            "{id} {:?} needs {:?} within {left}..{right}, got {:?}",
+            label.text.text,
+            measured,
+            label.content
+        );
+    }
+    Ok(())
+}
+
+fn assert_text_fits(app: &Headless, caption: &str) {
+    use nsh_core::{ApproxTextEngine, TextEngine};
+    let nodes = app.screen().layout_nodes();
+    let mut found = false;
+    for text in nodes
+        .iter()
+        .filter_map(|node| node.text.as_ref())
+        .filter(|t| t.text.text == caption)
+    {
+        found = true;
+        let measured = ApproxTextEngine.measure(&ApproxTextEngine.prepare(&text.text), None);
+        assert!(
+            measured.width.0 <= text.content.size.width.0 + 1.,
+            "{caption} needs {:?} but got {:?}",
+            measured.width,
+            text.content
+        );
+    }
+    assert!(found, "{caption} was not rendered");
+}
+
+fn chinese_config() -> AppConfig {
+    AppConfig {
+        ui_language: UiLanguage::ZhCn,
+        ..AppConfig::default()
+    }
+}
+
 fn configured() -> AppConfig {
-    let mut config = AppConfig::default();
+    let mut config = chinese_config();
     config.model_profiles.push(serde_json::from_value(serde_json::json!({
         "id":"m","name":"测试模型","model":"model","provider":"open_ai_responses",
         "supports_vision":true,"fallback_model_ids":[],
@@ -355,8 +456,13 @@ fn quick_stream_edit_copy_and_blur() -> Test {
     }
     app.press("思考过程")?;
     app.wait_for("仅供思考")?;
+    let language_bounds = app.screen().layout("label:目标语言")?.unwrap().bounds;
     app.press("id:copy-translation")?;
     app.wait_for("已复制")?;
+    assert_eq!(
+        app.screen().layout("label:目标语言")?.unwrap().bounds,
+        language_bounds
+    );
     assert_eq!(*s.device.clipboard.lock().unwrap(), "zh-CN 译文 paper");
     app.press("id:expand-original")?;
     app.type_text("id:original", "s")?;
@@ -421,15 +527,59 @@ fn select(app: &mut Headless) -> Test {
 }
 
 #[test]
+fn screenshot_frame_covers_the_window_without_insetting_the_crop() -> Test {
+    let mut config = configured();
+    config.theme.frame = ThemeFrame::Borderless;
+    let mut s = Session::start(config, ScreenshotTextTranslate)?;
+    let app = &mut s.app;
+    app.wait_for("id:capture-area")?;
+    let area = app.screen().layout("id:capture-area")?.unwrap();
+    assert_visible(app, "id:capture-frame")?;
+    assert_eq!(app.screen().layout("id:capture-frame")?, Some(area));
+    app.touch(&[TouchPointer::new(
+        1,
+        vec![
+            TouchAction::Down {
+                target: "id:capture-area".into(),
+                position: Some(point(px(0.), px(0.))),
+            },
+            TouchAction::Move {
+                position: point(px(40.), px(20.)),
+            },
+        ],
+    )])?;
+    app.wait_for("X 0  Y 0   60 × 30 px")?;
+    assert_eq!(app.screen().layout("id:capture-frame")?, Some(area));
+    app.touch(&[TouchPointer::new(1, vec![TouchAction::Up])])?;
+    app.wait_for("zh-CN 译文 初次识别")?;
+    assert!(app.screen().layout("id:capture-frame")?.is_none());
+    let crops = s.device.crops.lock().unwrap();
+    let crop = &crops[0].1;
+    assert_eq!(crop.screen_origin_px, (0, 0));
+    assert_eq!((crop.width, crop.height), (60, 30));
+    assert!(crop.image_rgba.iter().all(|&byte| byte == 127));
+    Ok(())
+}
+
+#[test]
 fn screenshot_uses_frozen_region_and_retranslates() -> Test {
     let mut s = Session::start(configured(), ScreenshotTextTranslate)?;
     let app = &mut s.app;
     select(app)?;
     app.wait_for("zh-CN 译文 初次识别")?;
+    assert_eq!(*s.device.clipboard.lock().unwrap(), "初次识别");
     assert!(!app.screen().enabled("id:overlay-mode")?);
-    for w in [540., 820.] {
-        app.set_viewport(size(px(w), px(380.)))?;
+    let editor = app.screen().id("id:original")?;
+    for (w, h) in [
+        (510., 312.),
+        (540., 380.),
+        (719., 380.),
+        (720., 380.),
+        (820., 380.),
+    ] {
+        app.set_viewport(size(px(w), px(h)))?;
         app.wait(Duration::from_millis(210))?;
+        assert_eq!(app.screen().id("id:original")?, editor);
         for id in [
             "id:original",
             "id:translation",
@@ -437,20 +587,33 @@ fn screenshot_uses_frozen_region_and_retranslates() -> Test {
             "label:OCR 源",
             "label:翻译 Agent",
             "id:pin",
+            "label:调整分栏大小",
+            "label:关闭",
+            "id:copy-translation",
+            "复制原文",
+            "label:目标语言",
+            "重译",
         ] {
             assert_visible(app, id)?;
         }
         let original = app.screen().layout("id:original")?.unwrap().bounds;
         let translation = app.screen().layout("id:translation")?.unwrap().bounds;
-        if w < 720. {
-            assert!(original.origin.y + original.size.height < translation.origin.y);
-        } else {
-            assert!(original.origin.x + original.size.width < translation.origin.x);
+        assert!(original.origin.y + original.size.height < translation.origin.y);
+        if w == 540. || w == 820. {
+            app.drag(
+                "label:调整分栏大小",
+                point(px(0.), px(24.)),
+                Default::default(),
+            )?;
+            let resized = app.screen().layout("id:original")?.unwrap().bounds;
+            assert!(resized.size.height > original.size.height);
+            assert_visible(app, "id:translation")?;
         }
     }
     app.press("label:OCR 源")?;
     app.press("PaddleOCR ONNX")?;
     app.wait_for("zh-CN 译文 再次识别")?;
+    assert_eq!(*s.device.clipboard.lock().unwrap(), "再次识别");
     {
         let calls = s.device.crops.lock().unwrap();
         assert_eq!(calls.len(), 2);
@@ -462,13 +625,104 @@ fn screenshot_uses_frozen_region_and_retranslates() -> Test {
     assert_eq!(s.device.shots.load(Ordering::Relaxed), 1);
     assert_eq!(s.device.warms.load(Ordering::Relaxed), 1);
     app.type_text("id:original", "修订")?;
+    app.set_viewport(size(px(540.), px(380.)))?;
+    assert_eq!(
+        app.screen().input_text("id:original")?,
+        Some("再次识别修订")
+    );
     app.press_key("ctrl+enter")?;
     app.wait_for("zh-CN 译文 再次识别修订")?;
+    assert_eq!(*s.device.clipboard.lock().unwrap(), "再次识别");
     app.press("复制原文")?;
     assert_eq!(*s.device.clipboard.lock().unwrap(), "再次识别修订");
     app.press_key("escape")?;
     app.wait_for_gone("id:original", Duration::from_secs(1))?;
     assert!(!app.quit());
+    Ok(())
+}
+
+#[test]
+fn screenshot_auto_copy_can_be_disabled_and_thinking_ends_on_first_text() -> Test {
+    let mut c = configured();
+    c.model_profiles[0].reasoning.expose_reasoning_stream = false;
+    let mut s = Session::start(c, OpenSettings)?;
+    s.app.wait_for("id:auto-copy-ocr")?;
+    s.app.press("id:auto-copy-ocr")?;
+    assert!(!s.config().auto_copy_ocr_text);
+    *s.device.clipboard.lock().unwrap() = "keep".into();
+    let pause = Arc::new(tokio::sync::Notify::new());
+    *s.device.pause_thinking.lock().unwrap() = Some(pause.clone());
+    s.keys.send(ScreenshotTextTranslate).unwrap();
+    select(&mut s.app)?;
+    s.app.wait_for("正在思考")?;
+    assert!(!s.app.shows("思考过程"));
+    assert!(!s.app.shows("仅供思考"));
+    pause.notify_one();
+    s.app.wait_for("zh-CN 译文 初次识别")?;
+    assert!(!s.app.shows("正在思考"));
+    assert_eq!(*s.device.clipboard.lock().unwrap(), "keep");
+    Ok(())
+}
+
+#[test]
+fn thinking_stream_is_visible_then_collapsed() -> Test {
+    let mut s = Session::start(configured(), QuickInputTranslate)?;
+    let app = &mut s.app;
+    app.wait_for("id:original")?;
+    let pause = Arc::new(tokio::sync::Notify::new());
+    *s.device.pause_thinking.lock().unwrap() = Some(pause.clone());
+    app.type_text("id:original", "thinking")?;
+    app.submit("id:original")?;
+    app.wait_for("正在思考")?;
+    app.wait_for("思考过程")?;
+    app.wait_for("仅供思考")?;
+    pause.notify_one();
+    app.wait_for("zh-CN 译文 thinking")?;
+    app.wait(Duration::from_millis(220))?;
+    assert!(app.shows("思考过程"));
+    assert!(!app.shows("仅供思考"));
+    Ok(())
+}
+
+#[test]
+fn screenshot_content_stretches_with_text_and_respects_screen_limit() -> Test {
+    let mut s = Session::start(configured(), ScreenshotTextTranslate)?;
+    let app = &mut s.app;
+    select(app)?;
+    app.wait_for("zh-CN 译文 初次识别")?;
+    let initial_source = app.screen().layout("id:original")?.unwrap().bounds;
+    app.clear("id:original")?;
+    let long = (0..80)
+        .map(|i| format!("第 {i} 行原文内容，用来验证自动拉伸。"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.type_text("id:original", &long)?;
+    app.wait(Duration::from_millis(220))?;
+    let state = app.window_state("screenshot_translate")?.unwrap();
+    let stretched_source = app.screen().layout("id:original")?.unwrap().bounds;
+    let source_pane = app.screen().layout("id:source-pane")?.unwrap().bounds;
+    let result_pane = app.screen().layout("id:result-pane")?.unwrap().bounds;
+    assert!(state.bounds.size.height.0 > 380.);
+    assert!(stretched_source.size.height > initial_source.size.height);
+    assert!((source_pane.size.height.0 - result_pane.size.height.0).abs() <= 1.);
+    assert!(state.bounds.size.height.0 <= 720. + 1.);
+    Ok(())
+}
+
+#[test]
+fn quick_stopping_while_thinking_clears_the_indicator() -> Test {
+    let mut s = Session::start(configured(), QuickInputTranslate)?;
+    s.app.wait_for("id:original")?;
+    *s.device.pause_thinking.lock().unwrap() = Some(Arc::default());
+    s.app.type_text("id:original", "test")?;
+    s.app.submit("id:original")?;
+    s.app.wait_for("正在思考")?;
+    s.app.press("label:停止生成")?;
+    s.app.wait_for("已停止")?;
+    assert!(!s.app.shows("正在思考"));
+    s.app.press("label:重新翻译")?;
+    s.app.wait_for("zh-CN 译文 test")?;
+    assert!(!s.app.shows("正在思考"));
     Ok(())
 }
 
@@ -480,7 +734,7 @@ fn empty_selection_preview_and_retry() -> Test {
     *s.device.next_selection.lock().unwrap() = Some(SelectionOutcome::Empty {
         clipboard_preview: Some("previous copy".into()),
     });
-    tray_event(app, menu(app, "划词翻译").id);
+    tray_event(app, menu(app.screen(), "划词翻译").id);
     app.wait_for("id:original")?;
     assert_eq!(
         app.screen().input_text("id:original")?,
@@ -503,7 +757,7 @@ fn empty_selection_preview_and_retry() -> Test {
 
 #[test]
 fn settings_model_and_keyring() -> Test {
-    let mut s = Session::start(AppConfig::default(), OpenSettings)?;
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
     let app = &mut s.app;
     app.wait_for("id:tab-0")?;
     let light = app
@@ -552,13 +806,14 @@ fn settings_model_and_keyring() -> Test {
     }
     app.type_text("label:模型 ID", "local-model")?;
     app.type_text("id:api-key", "temporary-test-value")?;
+    app.clear("label:HTTP 端点")?;
     app.type_text("label:HTTP 端点", "https://example.invalid")?;
     app.press("id:test-connection")?;
-    app.wait_for("新模型 · ws · TTFT 43 ms")?;
+    app.wait_for("已保存，连接成功 · 新模型 · ws · TTFT 43 ms")?;
     *s.device.probe_failure.lock().unwrap() = Some(LlmError::Timeout("首字节"));
     app.press("id:test-connection")?;
-    app.wait_for("等待首字节超时")?;
-    assert!(!app.shows("新模型 · ws · TTFT 43 ms"));
+    app.wait_for("已保存，连接失败，等待首字节超时")?;
+    assert!(!app.shows("已保存，连接成功 · 新模型 · ws · TTFT 43 ms"));
     app.press("id:tab-2")?;
     app.press("新增 Agent")?;
     app.press("添加术语")?;
@@ -568,7 +823,43 @@ fn settings_model_and_keyring() -> Test {
     app.press("id:tab-3")?;
     app.wait_for("Windows Media OCR 语言")?;
     app.press("id:tab-4")?;
-    app.wait_for("Ionicons  ·  MIT")?;
+    app.wait_for("text:https://license.foxdenlab.dev/licenses/lgpl3-oc-1.0/")?;
+    app.wait_for("Google Material Icons Outlined  ·  Apache-2.0")?;
+    app.wait_for("PP-OCRv5 / OAR-OCR  ·  Apache-2.0")?;
+    app.wait_for("ONNX Runtime  ·  MIT")?;
+    app.wait_for("unicode-ident  ·  (MIT OR Apache-2.0) AND Unicode-3.0")?;
+    app.press("图标声明")?;
+    app.wait_until(
+        "展开 Apache 2.0 许可全文",
+        Duration::from_secs(2),
+        |screen| {
+            screen.texts().iter().any(|body| {
+                body.trim_start().starts_with("Apache License") && body.contains("Version 2.0")
+            })
+        },
+    )?;
+    app.press("ONNX Runtime 许可全文")?;
+    app.wait_until(
+        "展开 ONNX Runtime MIT 许可全文",
+        Duration::from_secs(2),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|body| body.contains("Copyright (c) Microsoft Corporation"))
+        },
+    )?;
+    app.press("Unicode 许可声明")?;
+    app.wait_until(
+        "展开 Unicode 3.0 许可声明",
+        Duration::from_secs(2),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|body| body.contains("UNICODE LICENSE V3"))
+        },
+    )?;
     let c = s.config();
     assert_eq!(c.theme.appearance, ThemeAppearance::Dark);
     assert_eq!(c.theme.frame, ThemeFrame::Borderless);
@@ -584,6 +875,225 @@ fn settings_model_and_keyring() -> Test {
         !std::fs::read_to_string(s.dir.path().join("config.json"))
             .unwrap()
             .contains("temporary-test-value")
+    );
+    Ok(())
+}
+
+#[test]
+fn model_probe_saves_only_the_selected_draft() -> Test {
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.press("id:tab-1")?;
+    app.press("新增模型")?;
+    app.press("新增模型")?;
+    app.clear("label:配置名称")?;
+    app.type_text("label:配置名称", "未完成")?;
+    app.type_text("id:api-key", "not-saved")?;
+    app.press("新增模型")?;
+    app.clear("label:配置名称")?;
+    app.type_text("label:配置名称", "DeepSeek")?;
+    app.press("label:服务商")?;
+    app.press("DeepSeek")?;
+    assert_eq!(
+        app.screen().input_text("label:HTTP 端点")?,
+        Some("https://api.deepseek.com/chat/completions")
+    );
+    app.press("id:test-connection")?;
+    app.wait_for("请填写「DeepSeek」的模型 ID")?;
+    app.type_text("label:模型 ID", " deepseek-v4-flash ")?;
+    assert!(!app.shows("请填写「DeepSeek」的模型 ID"));
+    app.clear("label:HTTP 端点")?;
+    app.type_text("label:HTTP 端点", "https://api.deepseek.com/")?;
+    app.type_text("id:api-key", "selected-test-key")?;
+    app.press("id:test-connection")?;
+    app.wait_for("已保存，连接成功 · DeepSeek · ws · TTFT 43 ms")?;
+    let saved = AppConfig::load(s.dir.path().join("config.json")).unwrap();
+    assert_eq!(saved.model_profiles.len(), 1);
+    let model = &saved.model_profiles[0];
+    assert_eq!(model.model, "deepseek-v4-flash");
+    assert_eq!(model.provider, ProviderKind::DeepSeek);
+    assert_eq!(
+        model.transport.http_endpoint.as_deref(),
+        Some("https://api.deepseek.com/chat/completions")
+    );
+    assert_eq!(
+        model.reasoning.wire_style,
+        foxgloss_core::reasoning::ReasoningWireStyle::ThinkingTypeObject
+    );
+    assert_eq!(
+        s.device
+            .secrets
+            .get(model.secret_ref.as_ref().unwrap())
+            .unwrap(),
+        "selected-test-key"
+    );
+    app.press_key("ctrl+s")?;
+    app.wait_for("请填写「未完成」的模型 ID")?;
+    assert_eq!(app.screen().input_text("label:配置名称")?, Some("未完成"));
+    app.type_text("label:模型 ID", "completed")?;
+    assert!(!app.shows("请填写「未完成」的模型 ID"));
+    app.press("id:save")?;
+    app.wait_for("已保存")?;
+    let saved = s.config();
+    assert_eq!(saved.model_profiles.len(), 2);
+    assert_eq!(saved.model_profiles[1], *model);
+    Ok(())
+}
+
+#[test]
+fn model_provider_defaults_preserve_custom_endpoints() -> Test {
+    use foxgloss_llm::catalog::default_endpoint;
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.press("id:tab-1")?;
+    app.press("新增模型")?;
+    let endpoint = "label:HTTP 端点";
+    assert_eq!(
+        app.screen().input_text(endpoint)?,
+        default_endpoint(ProviderKind::OpenAiResponses)
+    );
+    app.press("label:传输模式")?;
+    app.press("仅 WebSocket")?;
+    assert_eq!(
+        app.screen().input_text("label:WebSocket 端点")?,
+        Some("wss://api.openai.com/v1/responses")
+    );
+    app.press("label:传输模式")?;
+    app.press("仅 HTTP SSE")?;
+    assert!(!app.shows("label:WebSocket 端点"));
+    for (label, provider) in [
+        (
+            "OpenAI Chat Completions",
+            ProviderKind::OpenAiChatCompletions,
+        ),
+        ("Qwen", ProviderKind::Qwen),
+        ("Gemini", ProviderKind::Gemini),
+        ("OpenAI 兼容", ProviderKind::OpenAiCompatible),
+    ] {
+        app.press("label:服务商")?;
+        app.press(label)?;
+        assert_eq!(
+            app.screen().input_text(endpoint)?,
+            Some(default_endpoint(provider).unwrap_or_default())
+        );
+    }
+    app.press("id:fetch-models")?;
+    app.wait_for("请先填写 HTTP 端点")?;
+    app.type_text(
+        endpoint,
+        "https://gateway.invalid/custom/v1/chat/completions",
+    )?;
+    app.press("label:服务商")?;
+    app.press("DeepSeek")?;
+    assert_eq!(
+        app.screen().input_text(endpoint)?,
+        Some("https://gateway.invalid/custom/v1/chat/completions")
+    );
+    Ok(())
+}
+
+#[test]
+fn models_fetch_search_and_select_before_saving() -> Test {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!(
+        "http://{}/team/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let (tx, rx) = mpsc::channel();
+    let upstream = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut headers = String::new();
+        let mut input = BufReader::new(&socket);
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(input.read_line(&mut headers).unwrap() > 0);
+        }
+        assert!(headers.starts_with("GET /team/v1/models HTTP/1.1"));
+        assert!(
+            headers
+                .to_lowercase()
+                .contains("authorization: bearer unsaved-key")
+        );
+        rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        let body = r#"{"data":[{"id":"fox-general"},{"id":"fox-flash"},{"id":"fox-flash"}]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.press("id:tab-1")?;
+    app.press("新增模型")?;
+    app.set_viewport(size(px(680.), px(480.)))?;
+    app.clear("label:HTTP 端点")?;
+    app.type_text("label:HTTP 端点", &endpoint)?;
+    app.type_text("id:api-key", "unsaved-key")?;
+    app.press("id:fetch-models")?;
+    app.wait_for("正在拉取模型…")?;
+    assert!(!app.screen().enabled("id:fetch-models")?);
+    assert!(!app.screen().enabled("id:test-connection")?);
+    tx.send(()).unwrap();
+    app.wait_for("已拉取 2 个模型")?;
+    upstream.join().unwrap();
+    assert!(!s.dir.path().join("config.json").exists());
+    assert_eq!(app.screen().input_text("label:模型 ID")?, Some(""));
+    app.wait_for("id:upstream-search")?;
+    let (start, end) = horizontal_bounds(app, "label:上游模型")?;
+    assert!(
+        end - start > 350. && end <= 680.,
+        "Upstream model picker spans {start}..{end}"
+    );
+    app.type_text("label:搜索模型 ID", "not-found")?;
+    app.wait_for("没有匹配的模型")?;
+    app.clear("id:upstream-search")?;
+    app.type_text("id:upstream-search", "flash")?;
+    app.press("fox-flash")?;
+    assert_eq!(app.screen().input_text("label:模型 ID")?, Some("fox-flash"));
+    app.wait(Duration::from_millis(250))?;
+    for target in [
+        "label:上游模型",
+        "id:fetch-models",
+        "id:test-connection",
+        "id:save",
+    ] {
+        assert_visible(app, target)?;
+    }
+    app.type_text("label:模型 ID", "-custom")?;
+    app.clear("id:api-key")?;
+    assert!(!app.shows("label:上游模型"));
+    app.press("id:save")?;
+    app.wait_for("已保存")?;
+    assert_eq!(s.config().model_profiles[0].model, "fox-flash-custom");
+    Ok(())
+}
+
+#[test]
+fn changing_model_while_fetching_discards_the_result() -> Test {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.press("id:tab-1")?;
+    app.press("新增模型")?;
+    app.clear("label:HTTP 端点")?;
+    app.type_text(
+        "label:HTTP 端点",
+        &format!("http://{}/v1", listener.local_addr().unwrap()),
+    )?;
+    app.press("id:fetch-models")?;
+    app.wait_for("正在拉取模型…")?;
+    app.press("新增模型")?;
+    drop(listener);
+    app.wait(Duration::from_millis(180))?;
+    assert!(app.screen().enabled("id:fetch-models")?);
+    assert!(!app.shows("label:上游模型"));
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("拉取失败"))
     );
     Ok(())
 }
@@ -761,8 +1271,8 @@ fn quick_input_reasoning_and_popup_blur() -> Test {
     Ok(())
 }
 
-fn tray(app: &Headless) -> &nsh_core::desktop::Tray {
-    app.screen()
+fn tray(screen: &Screen) -> &nsh_core::desktop::Tray {
+    screen
         .commands()
         .iter()
         .rev()
@@ -787,8 +1297,8 @@ fn tray_event(app: &Headless, id: u32) {
     );
 }
 
-fn menu(app: &Headless, name: &str) -> nsh_core::desktop::MenuAction {
-    tray(app)
+fn menu(screen: &Screen, name: &str) -> nsh_core::desktop::MenuAction {
+    tray(screen)
         .menu
         .iter()
         .find_map(|item| match item {
@@ -811,26 +1321,36 @@ fn tray_launch_reopen_and_quit() -> Test {
     let mut s = Session::start(configured(), OpenSettings)?;
     let app = &mut s.app;
     app.wait_for("id:tab-0")?;
-    assert_eq!(tray(app).tooltip, "FoxGloss");
-    assert!(tray(app).icon.is_some());
+    assert_eq!(tray(app.screen()).tooltip, "FoxGloss");
+    let assert_logo = |screen: &Screen| {
+        let icon = tray(screen).icon.as_ref().expect("托盘缺少图标");
+        let data = icon.data.as_ref().expect("托盘图标应为内嵌 SVG");
+        assert_eq!(data.bytes(), foxui_nsh::LOGO_SVG.as_bytes());
+    };
+    assert_logo(app.screen());
+    assert_visible(app, "label:FoxUI")?;
     for label in ["快译", "截图翻译", "划词翻译", "设置", "剪贴板监听", "退出"] {
-        assert_ne!(menu(app, label).id, 0);
+        assert_ne!(menu(app.screen(), label).id, 0);
     }
-    assert_eq!(menu(app, "剪贴板监听").checked, Some(false));
-    tray_event(app, menu(app, "剪贴板监听").id);
-    app.wait(Duration::from_millis(85))?;
-    assert_eq!(menu(app, "剪贴板监听").checked, Some(true));
+    assert_eq!(menu(app.screen(), "剪贴板监听").checked, Some(false));
+    tray_event(app, menu(app.screen(), "剪贴板监听").id);
+    app.wait_until(
+        "托盘显示剪贴板监听已启用",
+        Duration::from_secs(2),
+        |screen| menu(screen, "剪贴板监听").checked == Some(true),
+    )?;
+    assert_logo(app.screen());
     app.press_window_close("settings")?;
     app.wait_for_gone("id:tab-0", Duration::from_secs(1))?;
     assert!(app.window_ids()?.is_empty());
     assert!(!app.quit());
-    tray_event(app, tray(app).click);
+    tray_event(app, tray(app.screen()).click);
     app.wait_for("id:tab-0")?;
-    tray_event(app, menu(app, "快译").id);
+    tray_event(app, menu(app.screen(), "快译").id);
     app.wait_for("id:original")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:original", Duration::from_secs(1))?;
-    tray_event(app, menu(app, "截图翻译").id);
+    tray_event(app, menu(app.screen(), "截图翻译").id);
     select(app)?;
     app.wait_for("zh-CN 译文 初次识别")?;
     let mut windows = std::collections::BTreeSet::new();
@@ -839,6 +1359,10 @@ fn tray_launch_reopen_and_quit() -> Test {
             && let DesktopCommand::OpenWindow(open) = command.as_ref()
         {
             windows.insert(open.options.id.as_str());
+            assert_eq!(
+                open.options.attributes.taskbar,
+                Some(open.options.id == "settings")
+            );
             assert_eq!(open.options.attributes.frame, Some(WindowFrameStyle::None));
             assert_eq!(open.options.attributes.maximizable, Some(false));
             assert_eq!(open.options.attributes.shadow, Some(false));
@@ -853,7 +1377,7 @@ fn tray_launch_reopen_and_quit() -> Test {
             "settings"
         ])
     );
-    tray_event(app, menu(app, "退出").id);
+    tray_event(app, menu(app.screen(), "退出").id);
     app.wait(Duration::from_millis(80))?;
     assert!(app.quit());
     Ok(())
@@ -864,7 +1388,8 @@ fn overlay_placeholder_keeps_crop() -> Test {
     let mut s = Session::start(configured(), ScreenshotOverlayTranslate)?;
     let app = &mut s.app;
     select(app)?;
-    app.wait_for("原图覆写尚未实现，请使用提字翻译")?;
+    app.wait_for("请切换到提字翻译")?;
+    assert!(!app.shows("二期"));
     assert!(!app.shows("id:copy-translation"));
     assert!(s.device.requests.lock().unwrap().is_empty());
     app.press("提字翻译")?;
@@ -881,10 +1406,10 @@ fn early_blur_is_rechecked_after_150_ms() -> Test {
     let app = &mut s.app;
     app.wait_for("id:tab-0")?;
     app.pause_clock()?;
-    tray_event(app, menu(app, "快译").id);
+    tray_event(app, menu(app.screen(), "快译").id);
     app.wait_for("id:original")?;
     assert!(app.window_state("quick_translate")?.unwrap().focused);
-    tray_event(app, menu(app, "设置").id);
+    tray_event(app, menu(app.screen(), "设置").id);
     app.run_for(Duration::from_millis(149))?;
     assert!(!app.window_state("quick_translate")?.unwrap().focused);
     assert!(app.window_state("settings")?.unwrap().focused);
@@ -989,5 +1514,579 @@ fn websocket_and_draft_survive_theme_switch() -> Test {
     assert!(
         matches!(&m.reasoning.wire_style,ReasoningWireStyle::CustomPatch{enabled_patch,..} if enabled_patch["think"]==true)
     );
+    Ok(())
+}
+
+#[test]
+fn settings_sider_collapse_and_expand() -> Test {
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-0")?;
+    app.set_viewport(size(px(760.), px(560.)))?;
+    app.wait(Duration::from_millis(300))?;
+    assert_visible(app, "label:收起侧栏")?;
+    let expanded_width = app.screen().layout("id:tab-0")?.unwrap().bounds.size.width;
+    app.press("label:收起侧栏")?;
+    app.wait_for("label:展开侧栏")?;
+    app.wait(Duration::from_millis(320))?;
+    let collapsed_width = app.screen().layout("id:tab-0")?.unwrap().bounds.size.width;
+    assert!(
+        collapsed_width < expanded_width,
+        "expected collapsed width {collapsed_width:?} < expanded width {expanded_width:?}"
+    );
+    app.press("id:tab-4")?;
+    app.wait_for("组件与依赖许可")?;
+    assert_eq!(app.screen().count("label:FoxUI")?, 2);
+    assert!(!app.shows("id:save"));
+    app.press("label:展开侧栏")?;
+    app.wait_for("label:收起侧栏")?;
+    app.wait(Duration::from_millis(320))?;
+    let restored_width = app.screen().layout("id:tab-0")?.unwrap().bounds.size.width;
+    assert!(
+        restored_width > collapsed_width,
+        "expected restored width {restored_width:?} > collapsed width {collapsed_width:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn settings_grid_reflows_without_losing_the_draft() -> Test {
+    let mut s = Session::start(configured(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-0")?;
+    app.set_environment("reduce motion", |env| env.reduce_motion = true)?;
+    app.set_viewport(size(px(680.), px(480.)))?;
+    for id in ["label:FoxUI", "label:关闭", "id:theme", "label:收起侧栏"] {
+        assert_visible(app, id)?;
+    }
+    app.press("id:tab-1")?;
+    app.wait_for("label:WebSocket 端点")?;
+    let endpoint = "label:WebSocket 端点";
+    let preset = "label:WebSocket 预设";
+    app.type_text(endpoint, "/draft")?;
+    let narrow = app.screen().layout(endpoint)?.unwrap().bounds;
+    assert!(narrow.origin.y < app.screen().layout(preset)?.unwrap().bounds.origin.y);
+    app.set_viewport(size(px(940.), px(560.)))?;
+    app.wait_until(
+        "WebSocket 配置切换到双列",
+        Duration::from_secs(2),
+        |screen| {
+            let y = |label| screen.layout(label).unwrap().unwrap().bounds.origin.y;
+            y(endpoint) == y(preset)
+        },
+    )?;
+    assert_eq!(
+        app.screen().input_text(endpoint)?,
+        Some("wss://example.invalid/draft")
+    );
+    assert_visible(app, "id:save")?;
+    app.press("label:关闭")?;
+    app.wait_for_gone("id:tab-0", Duration::from_secs(1))
+}
+
+#[test]
+fn quick_actions_fit_the_minimum_window() -> Test {
+    let mut s = Session::start(configured(), QuickInputTranslate)?;
+    let app = &mut s.app;
+    app.wait_for("id:original")?;
+    app.set_viewport(size(px(392.), px(235.)))?;
+    for id in [
+        "id:original",
+        "label:翻译 Agent",
+        "id:pin",
+        "label:重新翻译",
+        "label:关闭",
+        "id:copy-translation",
+        "label:目标语言",
+        "推理重译",
+    ] {
+        assert_visible(app, id)?;
+    }
+    app.type_text("id:original", "draft")?;
+    app.submit("id:original")?;
+    app.wait_for("zh-CN 译文 draft")?;
+    assert_visible(app, "id:translation")
+}
+
+fn english_config() -> AppConfig {
+    let mut config = configured();
+    config.ui_language = UiLanguage::En;
+    config.model_profiles[0].name = "Test model".into();
+    config.agent_profiles[0].name = "My agent".into();
+    config.agent_profiles[0].prompt_template = "Translate".into();
+    config
+}
+
+// These fixtures use English names and prompts. Never apply this check to user-provided text.
+fn assert_english(app: &Headless) {
+    let missed: Vec<_> = app
+        .screen()
+        .texts()
+        .into_iter()
+        .filter(|s| s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)))
+        .collect();
+    assert!(missed.is_empty(), "Untranslated interface text: {missed:?}");
+}
+
+#[test]
+fn english_shortcuts_and_tray_follow_the_selected_language() -> Test {
+    let mut s = Session::start_on(english_config(), OpenSettings, Os::Linux)?;
+    let app = &mut s.app;
+    app.wait_for("General and shortcuts")?;
+    for label in [
+        "FoxGloss Settings",
+        "Interface language",
+        "Global shortcuts",
+        "Selection translation",
+        "Settings",
+        "Unassigned",
+        "label:Close",
+        "label:Collapse sidebar",
+        "label:Clear Settings",
+    ] {
+        assert!(
+            app.screen().count(label)? > 0,
+            "{label} {:?}",
+            app.screen().texts()
+        );
+    }
+    assert_english(app);
+    for label in [
+        "Quick translate",
+        "Screenshot translation",
+        "Selection translation",
+        "Settings",
+        "Clipboard watch",
+        "Quit",
+    ] {
+        assert_ne!(menu(app.screen(), label).id, 0);
+    }
+    app.press("label:Record Selection translation")?;
+    app.wait_for("Press a shortcut")?;
+    app.press_key("alt+w")?;
+    app.wait_for("Alt+W is already assigned.")?;
+    assert_english(app);
+    app.press("label:Interface language")?;
+    app.press("Simplified Chinese")?;
+    app.wait_for("全局快捷键")?;
+    assert!(app.shows("未绑定"));
+    assert!(app.shows("Alt+W 已重复绑定"));
+    assert_eq!(app.screen().count("label:收起侧栏")?, 1);
+    assert_ne!(menu(app.screen(), "设置").id, 0);
+    app.press("label:界面语言")?;
+    app.press("English")?;
+    app.wait_for("Global shortcuts")?;
+    assert_english(app);
+    assert_eq!(s.config().ui_language, UiLanguage::En);
+    Ok(())
+}
+
+#[test]
+fn english_settings_cover_models_agents_ocr_and_licenses() -> Test {
+    let mut s = Session::start(english_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.press("id:tab-1")?;
+    app.wait_for("WebSocket configuration")?;
+    assert!(app.shows("Fall back to HTTP/1.1 if HTTP/2 fails"));
+    assert!(app.shows("Configuration ID   m"));
+    assert_english(app);
+    app.press("label:WebSocket preset")?;
+    app.press("Generic JSON")?;
+    app.wait_for("Translation path")?;
+    assert_english(app);
+    app.press("Add model")?;
+    app.wait_for("New model")?;
+    app.press("id:save")?;
+    app.wait_for("Enter a model ID for “New model”.")?;
+    assert_english(app);
+    app.press("id:tab-2")?;
+    app.press("Add agent")?;
+    app.wait_for("New agent")?;
+    app.press("Add term")?;
+    assert_eq!(app.screen().count("label:Bind model")?, 1);
+    assert_eq!(app.screen().count("text:Reasoning override")?, 1);
+    assert_english(app);
+    app.press("id:tab-3")?;
+    app.wait_for("Default source")?;
+    app.press("label:OCR configuration")?;
+    app.press("PaddleOCR ONNX")?;
+    app.wait_for("Install PP-OCRv5")?;
+    assert_english(app);
+    app.press("Add HTTP source")?;
+    app.wait_for("Text JSONPath")?;
+    app.press("label:Request format")?;
+    app.press("Multipart form")?;
+    assert_english(app);
+    app.press("Add vision model source")?;
+    app.wait_for("label:Bind model")?;
+    assert_english(app);
+    app.press("id:tab-4")?;
+    app.wait_for("Component and dependency licenses")?;
+    app.wait_for("text:https://license.foxdenlab.dev/en/licenses/lgpl3-oc-1.0/")?;
+    assert_english(app);
+    Ok(())
+}
+
+#[test]
+fn settings_fit_after_resizing_collapsing_and_changing_language() -> Test {
+    let mut s = Session::start(english_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.set_environment("reduce motion", |env| env.reduce_motion = true)?;
+    app.press("id:tab-1")?;
+    app.type_text("label:Model ID", "-draft")?;
+    for width in [680., 760., 940.] {
+        app.set_viewport(size(px(width), px(560.)))?;
+        app.wait(Duration::from_millis(100))?;
+        assert_sidebar_fits(app)?;
+        for caption in [
+            "Fetch models",
+            "Save and test connection",
+            "Save settings",
+            "Fall back to HTTP/1.1 if HTTP/2 fails",
+        ] {
+            assert_text_fits(app, caption);
+        }
+        assert_row_fits(app, width, &["label:Configuration name", "label:Provider"])?;
+        assert_row_fits(app, width, &["label:Model ID", "id:api-key"])?;
+        assert_row_fits(app, width, &["id:fetch-models", "id:test-connection"])?;
+        assert_row_fits(app, width, &["id:settings-status", "id:save"])?;
+    }
+    let (_, en_end) = horizontal_bounds(app, "id:tab-0")?;
+    app.press("label:Collapse sidebar")?;
+    app.wait_for("label:Expand sidebar")?;
+    app.wait(Duration::from_millis(300))?;
+    assert!(horizontal_bounds(app, "id:tab-0")?.1 < en_end);
+    app.press("label:Expand sidebar")?;
+    app.press("id:tab-0")?;
+    app.press("label:Interface language")?;
+    app.press("Simplified Chinese")?;
+    app.wait_for("全局快捷键")?;
+    app.wait(Duration::from_millis(300))?;
+    assert_sidebar_fits(app)?;
+    assert!(horizontal_bounds(app, "id:tab-0")?.1 < en_end);
+    app.press("id:tab-1")?;
+    assert_eq!(
+        app.screen().input_text("label:模型 ID")?,
+        Some("model-draft")
+    );
+    Ok(())
+}
+
+#[test]
+fn enlarged_english_navigation_and_model_actions_stay_inside_the_window() -> Test {
+    let mut session = Session::start(english_config(), OpenSettings)?;
+    let app = &mut session.app;
+    app.wait_for("id:tab-0")?;
+    app.set_viewport(size(px(680.), px(480.)))?;
+    app.set_environment("enlarged text and display scaling", |env| {
+        env.reduce_motion = true;
+        env.pixel_ratio = 1.5;
+        env.font_scale = 1.25;
+    })?;
+    app.wait(Duration::from_millis(240))?;
+    for caption in [
+        "Follow system",
+        "Borderless",
+        "Glacier",
+        "English",
+        "Selection translation",
+    ] {
+        assert_text_fits(app, caption);
+    }
+    for i in 0..5 {
+        let tab = app.screen().layout(&format!("id:tab-{i}"))?.unwrap().bounds;
+        let title = app
+            .screen()
+            .layout(&format!("id:tab-label-{i}"))?
+            .unwrap()
+            .bounds;
+        assert!(
+            title.origin.x.0 + title.size.width.0 <= tab.origin.x.0 + tab.size.width.0 + 1.
+                && title.size.height.0 <= tab.size.height.0 + 1.,
+            "{title:?} in {tab:?}"
+        );
+    }
+    app.press("id:tab-1")?;
+    app.wait_for("id:fetch-models")?;
+    assert_row_fits(app, 680., &["id:fetch-models", "id:test-connection"])?;
+    for caption in [
+        "Fetch models",
+        "Save and test connection",
+        "Vision input",
+        "Save settings",
+    ] {
+        assert_text_fits(app, caption);
+    }
+    Ok(())
+}
+
+#[test]
+fn russian_language_selectors_fit_small_windows() -> Test {
+    let mut config = english_config();
+    config.ui_language = UiLanguage::Ru;
+    let mut settings = Session::start(config.clone(), OpenSettings)?;
+    let app = &mut settings.app;
+    app.wait_for("id:tab-0")?;
+    for width in [760., 680.] {
+        app.set_viewport(size(px(width), px(560.)))?;
+        app.wait(Duration::from_millis(200))?;
+        assert_text_fits(app, "Китайский (упрощённый)");
+        assert_text_fits(app, "Переводить только по двойному Ctrl+C");
+    }
+    drop(settings);
+
+    let mut quick = Session::start(config.clone(), QuickInputTranslate)?;
+    let app = &mut quick.app;
+    app.wait_for("id:original")?;
+    for width in [480., 420., 392.] {
+        app.set_viewport(size(px(width), px(280.)))?;
+        app.wait(Duration::from_millis(200))?;
+        assert_text_fits(app, "Китайский (упрощённый)");
+        assert_row_fits(
+            app,
+            width,
+            &[
+                "id:copy-translation",
+                "label:Язык перевода",
+                "id:reasoning-toggle",
+            ],
+        )?;
+    }
+    app.type_text("id:original", "draft")?;
+    app.press("id:reasoning-toggle")?;
+    app.wait_for("zh-CN 译文 draft")?;
+    drop(quick);
+
+    config.target_lang = "zh-TW".into();
+    let mut photo = Session::start(config, ScreenshotTextTranslate)?;
+    let app = &mut photo.app;
+    select(app)?;
+    app.wait_for("zh-TW 译文 初次识别")?;
+    for width in [820., 680., 640., 540., 510.] {
+        app.set_viewport(size(px(width), px(380.)))?;
+        app.wait(Duration::from_millis(200))?;
+        assert_text_fits(app, "Китайский (традиционный)");
+        let title = if app.screen().count("text:Наложение на снимок")? > 0 {
+            "Наложение на снимок"
+        } else {
+            "Наложение"
+        };
+        let (start, end) = horizontal_bounds(app, "id:overlay-mode")?;
+        let (left, right) = horizontal_bounds(app, &format!("text:{title}"))?;
+        assert!(
+            left >= start && right <= end,
+            "{title} spans {left}..{right} outside {start}..{end}"
+        );
+        assert_row_fits(
+            app,
+            width,
+            &[
+                "id:overlay-mode",
+                "label:Источник OCR",
+                "id:pin",
+                "label:Новый снимок",
+                "label:Закрыть",
+            ],
+        )?;
+        assert_row_fits(
+            app,
+            width,
+            &[
+                "id:copy-translation",
+                "id:copy-source",
+                "label:Агент перевода",
+                "label:Язык перевода",
+                "id:retranslate",
+            ],
+        )?;
+        let (left, right) = horizontal_bounds(app, "label:Агент перевода")?;
+        assert!(
+            right - left >= 80.,
+            "Agent picker spans {left}..{right} at {width}"
+        );
+    }
+    *photo.device.clipboard.lock().unwrap() = String::new();
+    app.press("id:copy-source")?;
+    assert_eq!(*photo.device.clipboard.lock().unwrap(), "初次识别");
+    Ok(())
+}
+
+#[test]
+fn english_translation_toolbars_fit_and_edit_menu_is_localized() -> Test {
+    let mut s = Session::start(english_config(), QuickInputTranslate)?;
+    let app = &mut s.app;
+    app.wait_for("id:original")?;
+    app.set_viewport(size(px(392.), px(235.)))?;
+    app.wait(Duration::from_millis(240))?;
+    assert_row_fits(
+        app,
+        392.,
+        &[
+            "label:Translation agent",
+            "id:pin",
+            "label:Translate again",
+            "label:Close",
+        ],
+    )?;
+    assert_row_fits(
+        app,
+        392.,
+        &[
+            "id:copy-translation",
+            "label:Target language",
+            "id:reasoning-toggle",
+        ],
+    )?;
+    for width in [392., 420., 452., 468., 470., 480.] {
+        app.set_viewport(size(px(width), px(280.)))?;
+        app.wait(Duration::from_millis(90))?;
+        assert_text_fits(app, "Reasoning");
+        assert_text_fits(app, "Simplified Chinese");
+        assert_row_fits(
+            app,
+            width,
+            &[
+                "id:copy-translation",
+                "label:Target language",
+                "id:reasoning-toggle",
+            ],
+        )?;
+    }
+    app.type_text("id:original", "draft")?;
+    app.right_click("id:original")?;
+    app.wait_for("id:field-edit-menu")?;
+    app.wait_for("Select all")?;
+    assert_english(app);
+    app.press("Select all")?;
+    app.wait_for_gone("id:field-edit-menu", Duration::from_secs(1))?;
+    drop(s);
+
+    let mut s = Session::start(english_config(), ScreenshotTextTranslate)?;
+    let app = &mut s.app;
+    select(app)?;
+    app.wait_for("zh-CN 译文 初次识别")?;
+    for width in [510., 540., 560., 610., 680., 720., 820.] {
+        app.set_viewport(size(px(width), px(380.)))?;
+        app.wait(Duration::from_millis(210))?;
+        assert_row_fits(
+            app,
+            width,
+            &[
+                "id:overlay-mode",
+                "label:OCR source",
+                "id:pin",
+                "label:Capture again",
+                "label:Close",
+            ],
+        )?;
+        assert_row_fits(
+            app,
+            width,
+            &[
+                "id:copy-translation",
+                "id:copy-source",
+                "label:Translation agent",
+                "label:Target language",
+                "id:retranslate",
+            ],
+        )?;
+        let (left, right) = horizontal_bounds(app, "label:Translation agent")?;
+        assert!(
+            right - left >= 80.,
+            "Agent picker spans {left}..{right} at {width}"
+        );
+    }
+    let agent = horizontal_bounds(app, "label:Translation agent")?;
+    app.press("id:copy-translation")?;
+    app.wait_for("Copied")?;
+    assert_eq!(horizontal_bounds(app, "label:Translation agent")?, agent);
+    Ok(())
+}
+
+#[test]
+fn english_failure_messages_fit_beside_save_and_follow_language_changes() -> Test {
+    let mut s = Session::start(english_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-1")?;
+    app.set_viewport(size(px(680.), px(480.)))?;
+    app.press("id:tab-1")?;
+    app.type_text("label:HTTP endpoint", "invalid")?;
+    app.press("id:fetch-models")?;
+    app.wait_for("Fetching failed. Invalid configuration. Enter a valid HTTP endpoint.")?;
+    assert_english(app);
+    assert_row_fits(app, 680., &["id:settings-status", "id:save"])?;
+    *s.device.probe_failure.lock().unwrap() = Some(LlmError::Timeout("首字节"));
+    app.press("id:test-connection")?;
+    app.wait_for("Saved. Connection failed. Timed out waiting for the first byte.")?;
+    assert_english(app);
+    assert_row_fits(app, 680., &["id:settings-status", "id:save"])?;
+    app.press("label:Close")?;
+    s.keys.send(QuickInputTranslate).unwrap();
+    app.wait_for("id:original")?;
+    app.press("id:pin")?;
+    *s.device.next_reply.lock().unwrap() = Some(Err(LlmError::HttpStatus(429)));
+    app.type_text("id:original", "test")?;
+    app.submit("id:original")?;
+    app.wait_for("HTTP request failed with status 429.")?;
+    assert_english(app);
+    s.keys.send(OpenSettings).unwrap();
+    app.wait_for("label:Interface language")?;
+    app.press("label:Interface language")?;
+    app.press("Simplified Chinese")?;
+    app.wait_for("HTTP 请求失败，状态码 429")?;
+    Ok(())
+}
+
+#[test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Test {
+    use foxgloss_core::ocr::OcrProviderConfig;
+    use foxgloss_ocr::{PADDLE_BUNDLED, PADDLE_MODEL_FILES};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = english_config();
+    let source = config
+        .ocr
+        .profiles
+        .iter_mut()
+        .find(|p| matches!(p.provider, OcrProviderConfig::PaddleOcrOnnx { .. }))
+        .unwrap();
+    source.provider = OcrProviderConfig::PaddleOcrOnnx {
+        model_dir: dir.path().display().to_string(),
+        use_directml: false,
+        threads: None,
+    };
+    // Even a non-bundled build fails locally before it can download anything.
+    let existing = dir.path().join(PADDLE_MODEL_FILES[0]);
+    std::fs::write(&existing, b"keep me").unwrap();
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-3")?;
+    app.set_viewport(size(px(680.), px(480.)))?;
+    app.press("id:tab-3")?;
+    app.press("label:OCR configuration")?;
+    app.press("PaddleOCR ONNX")?;
+    app.press("id:install-paddle")?;
+    app.wait_for(&format!("Verification failed for {}. The original file was kept. Choose another folder or move the file.", PADDLE_MODEL_FILES[0]))?;
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+    assert_english(app);
+    if !PADDLE_BUNDLED {
+        return Ok(());
+    }
+    std::fs::remove_file(existing).unwrap();
+    app.press("id:install-paddle")?;
+    app.press("id:tab-2")?;
+    app.wait_for("Agent name")?;
+    app.press("id:tab-3")?;
+    app.wait_until("PP-OCRv5 installed", Duration::from_secs(30), |screen| {
+        screen.texts().contains(&"PP-OCRv5 installed")
+    })?;
+    app.wait_for(&format!(
+        "Models and ONNX Runtime are ready · {}",
+        dir.path().display()
+    ))?;
+    assert!(app.screen().enabled("id:install-paddle")?);
+    assert_english(app);
     Ok(())
 }

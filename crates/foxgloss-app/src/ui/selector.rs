@@ -31,9 +31,24 @@ pub(crate) fn selector(app: AppStore) -> View {
     cleanup(move || {
         app.frozen.try_with(|v| *v = None);
     });
+    // 外框叠在冻结画面上，保留屏幕边缘的选区坐标和命中范围。
+    let frame = view()
+        .test_id("capture-frame")
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        .border(px(3.))
+        .border_color(|| theme().primary)
+        .child(
+            view()
+                .flex_1()
+                .border_1()
+                .border_color(|| theme().primary_foreground),
+        );
     let outline = view()
         .absolute()
         .pointer_events(PointerEvents::None)
+        .style_when(move || start.get().is_none(), |s| s.hidden())
         .left(move || px((rect().x - x) as f32 / s))
         .top(move || px((rect().y - y) as f32 / s))
         .w(move || px(rect().width as f32 / s))
@@ -59,7 +74,7 @@ pub(crate) fn selector(app: AppStore) -> View {
                 if start.get().is_some() {
                     format!("X {}  Y {}   {} × {} px", r.x, r.y, r.width, r.height)
                 } else {
-                    format!("X {}  Y {}   拖动框选，右键取消", r.x, r.y)
+                    format!("X {}  Y {}   {}", r.x, r.y, app.text("拖动框选，右键取消"))
                 }
             })
             .test_id("selection-hud")
@@ -81,6 +96,7 @@ pub(crate) fn selector(app: AppStore) -> View {
                 .fade_duration(0.)
                 .pointer_events(PointerEvents::None),
         )
+        .child(frame)
         .child(outline)
         .child(hud)
         .on_context_menu(move |_: &ContextMenuEvent| app.selector.close())

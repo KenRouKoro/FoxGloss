@@ -1,4 +1,5 @@
 mod batch;
+mod catalog;
 mod http2;
 mod sse;
 mod websocket;

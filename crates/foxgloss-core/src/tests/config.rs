@@ -30,6 +30,43 @@ fn default_bindings_include_all_six_actions() {
 }
 
 #[test]
+fn ui_language_defaults_to_system_and_round_trips() {
+    let config = AppConfig::default();
+    assert_eq!(config.ui_language, UiLanguage::System);
+
+    let value = serde_json::to_value(config.ui_language).unwrap();
+    assert_eq!(value, json!("system"));
+    assert_eq!(
+        serde_json::from_value::<UiLanguage>(value).unwrap(),
+        UiLanguage::System
+    );
+}
+
+#[test]
+fn display_language_tags_use_the_right_ui_catalog() {
+    for (tag, expected) in [
+        ("zh-Hans-CN", UiLanguage::ZhCn),
+        ("zh_TW.UTF-8", UiLanguage::ZhCn),
+        ("en-US", UiLanguage::En),
+        ("ja-JP", UiLanguage::Ja),
+        ("ko_KR", UiLanguage::Ko),
+        ("ko-KP", UiLanguage::KoKp),
+        ("ko_KP.utf8", UiLanguage::KoKp),
+        ("ru-RU", UiLanguage::Ru),
+        ("de-DE", UiLanguage::En),
+        ("", UiLanguage::En),
+    ] {
+        assert_eq!(UiLanguage::from_locale_tag(tag), expected, "{tag}");
+    }
+}
+
+#[test]
+fn old_config_without_ui_language_still_loads() {
+    let config: AppConfig = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(config.ui_language, UiLanguage::System);
+}
+
+#[test]
 fn hotkey_text_has_stable_modifier_order_and_key_names() {
     for (input, canonical) in [
         (" Alt + w ", "Alt+W"),
@@ -118,6 +155,7 @@ fn initial_config_uses_local_ocr_and_keeps_clipboard_watch_off() {
     assert_eq!(config, AppConfig::default());
     assert_eq!(config.screenshot_mode, ScreenshotTranslateMode::TextExtract);
     assert!(!config.clipboard_watch.enabled);
+    assert!(config.auto_copy_ocr_text);
     assert!(!config.clipboard_watch.double_copy_enabled);
     assert_eq!(config.theme.appearance, ThemeAppearance::System);
     assert_eq!(config.theme.frame, ThemeFrame::Outlined);

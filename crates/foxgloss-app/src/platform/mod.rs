@@ -10,18 +10,19 @@ use std::{sync::mpsc::TryRecvError, time::Duration};
 #[cfg(windows)]
 pub(crate) fn startup() -> Result<(AppConfig, Services), String> {
     use foxgloss_capture::{WindowsBackend, WindowsHotkeys};
-    let path = AppConfig::config_path().map_err(|e| e.to_string())?;
+    let path = AppConfig::config_path().map_err(|e| e.localized(UiLanguage::System))?;
     let config = match AppConfig::load(&path) {
         Ok(c) => c,
         Err(ConfigError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(e.localized(UiLanguage::System)),
     };
+    let language = config.ui_language;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     Ok((
         config,
         Services {
             desktop: Arc::new(WindowsBackend::default()),
-            hotkeys: Box::new(WindowsHotkeys::new().map_err(|e| e.to_string())?),
+            hotkeys: Box::new(WindowsHotkeys::new().map_err(|e| e.localized(language))?),
             secrets: Arc::new(foxgloss_core::secrets::KeyringSecretStore),
             engines: Box::new(Engines::new),
             config_path: path,
@@ -32,7 +33,7 @@ pub(crate) fn startup() -> Result<(AppConfig, Services), String> {
 
 #[cfg(not(windows))]
 pub(crate) fn startup() -> Result<(AppConfig, Services), String> {
-    Err("桌面采集需要 Windows 10 或更高版本".into())
+    Err(i18n::get(UiLanguage::System, "桌面采集需要 Windows 10 或更高版本").into())
 }
 
 pub(crate) const ACTIONS: [(ActionId, &str); 6] = {
@@ -41,11 +42,30 @@ pub(crate) const ACTIONS: [(ActionId, &str); 6] = {
         (QuickInputTranslate, "快译"),
         (ScreenshotTextTranslate, "截图翻译"),
         (SelectionCopyTranslate, "划词翻译"),
-        (ScreenshotOverlayTranslate, "原图覆写（二期）"),
+        (ScreenshotOverlayTranslate, "原图覆写"),
         (OpenSettings, "设置"),
         (ToggleClipboardWatch, "剪贴板监听"),
     ]
 };
+
+#[derive(Clone, PartialEq)]
+pub(super) enum ShortcutIssue {
+    Occupied(HotkeySpec),
+    Conflict(HotkeySpec),
+    Invalid(HotkeyError),
+    Registration(CaptureError),
+}
+
+impl ShortcutIssue {
+    pub(super) fn text(&self, app: AppStore) -> String {
+        match self {
+            Self::Occupied(key) => app.message("{} 已被其他程序占用", &[key]),
+            Self::Conflict(key) => app.message("{} 已重复绑定", &[key]),
+            Self::Invalid(e) => app.describe(e),
+            Self::Registration(e) => app.describe(e),
+        }
+    }
+}
 
 impl AppStore {
     pub(crate) fn dispatch(self, action: ActionId) {
@@ -136,21 +156,21 @@ impl AppStore {
         }
     }
 
-    pub(crate) fn register(self, keys: &KeybindingsConfig) -> BTreeMap<ActionId, String> {
+    pub(crate) fn register(self, keys: &KeybindingsConfig) -> BTreeMap<ActionId, ShortcutIssue> {
         let mut errors = BTreeMap::new();
         if let Err(failures) = self.services.with(|s| s.hotkeys.update_hotkeys(keys)) {
             for e in failures {
                 match &e {
                     CaptureError::HotkeyOccupied { action, hotkey } => {
-                        errors.insert(*action, format!("{hotkey} 已被其他程序占用"));
+                        errors.insert(*action, ShortcutIssue::Occupied(hotkey.clone()));
                     }
                     CaptureError::InvalidHotkey { action, .. }
                     | CaptureError::HotkeyFailed { action, .. } => {
-                        errors.insert(*action, e.to_string());
+                        errors.insert(*action, ShortcutIssue::Registration(e));
                     }
                     _ => {
-                        self.notice.set(e.to_string());
-                        errors.insert(ActionId::OpenSettings, e.to_string());
+                        self.notice.set(self.describe(&e));
+                        errors.insert(ActionId::OpenSettings, ShortcutIssue::Registration(e));
                     }
                 }
             }
@@ -165,7 +185,7 @@ impl AppStore {
             hotkey,
         }) = keys.check_conflicts()
         {
-            let msg = format!("{hotkey} 已重复绑定");
+            let msg = ShortcutIssue::Conflict(hotkey);
             self.hotkey_errors
                 .set(BTreeMap::from([(first, msg.clone()), (second, msg)]));
             return;
@@ -207,7 +227,7 @@ impl AppStore {
             }
             Err(e) => self
                 .hotkey_errors
-                .set(BTreeMap::from([(id, e.to_string())])),
+                .set(BTreeMap::from([(id, ShortcutIssue::Invalid(e))])),
         }
     }
 }
@@ -220,26 +240,27 @@ pub(crate) fn listen(app: AppStore) -> Result<(), String> {
     }
     app.services
         .with(|s| s.hotkeys.hotkey_events().map(|_| ()))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| app.describe(&e))?;
     desktop::on_reopen(move || app.settings());
     let watching = computed(move || app.config.with(|c| c.clipboard_watch.enabled));
+    let logo = ImageSrc::svg_markup(fox::LOGO_SVG);
     effect(move || {
         let mut menu = Vec::new();
         for (action, title) in ACTIONS {
             if action == ActionId::ScreenshotOverlayTranslate {
                 continue;
             }
-            let mut item = MenuItem::new(title).on_select(move || app.dispatch(action));
+            let mut item = MenuItem::new(app.text(title)).on_select(move || app.dispatch(action));
             if action == ActionId::ToggleClipboardWatch {
                 item = item.checked(watching.get());
             }
             menu.push(item);
         }
         menu.push(MenuItem::separator());
-        menu.push(MenuItem::new("退出").on_select(desktop::quit));
+        menu.push(MenuItem::new(app.text("退出")).on_select(desktop::quit));
         set_tray(
             tray()
-                .icon(ImageSrc::svg_markup(fox::Icon::Flash.markup()))
+                .icon(logo.clone())
                 .tooltip("FoxGloss")
                 .menu(menu)
                 .on_click(move |_| app.settings()),
@@ -273,7 +294,7 @@ pub(crate) fn listen(app: AppStore) -> Result<(), String> {
                 }
                 Err(e) => {
                     log::error!("{e}");
-                    app.notice.set(e.to_string());
+                    app.notice.set(app.describe(&e));
                 }
             }
         }
@@ -297,7 +318,7 @@ pub(crate) fn listen(app: AppStore) -> Result<(), String> {
                 }
                 Ok(Err(TryRecvError::Empty)) => {}
                 Ok(Err(TryRecvError::Disconnected)) => {
-                    app.report("快捷键线程已退出");
+                    app.report(app.text("快捷键线程已退出"));
                     break;
                 }
                 Err(e) => {

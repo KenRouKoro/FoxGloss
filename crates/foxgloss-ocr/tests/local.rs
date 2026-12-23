@@ -207,3 +207,21 @@ async fn paddle_reads_printed_text_when_models_are_installed() {
     assert!(doc.lines[0].bbox.unwrap().quad.is_some());
     assert!(doc.lines[0].confidence.is_some());
 }
+
+#[cfg(all(windows, feature = "paddle-onnx"))]
+#[tokio::test]
+async fn bundled_paddle_install_extracts_verified_assets() {
+    if !PADDLE_BUNDLED {
+        println!("当前构建未嵌入 PP-OCRv5 安装包，跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    install_paddle(dir.path(), CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    for file in PADDLE_MODEL_FILES {
+        assert!(dir.path().join(file).is_file(), "{file}");
+    }
+    assert!(dir.path().join("onnxruntime.dll").is_file());
+    assert!(paddle_runtime_present(dir.path()));
+}

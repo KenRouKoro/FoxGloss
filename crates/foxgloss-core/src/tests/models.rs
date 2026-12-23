@@ -294,6 +294,7 @@ fn all_stream_events_decode_with_separate_reasoning_and_translation() {
     for json in [
         json!({"event":"started","request_id":"r","transport_used":"ws"}),
         json!({"event":"keywords_extracted","request_id":"r","keywords":[]}),
+        json!({"event":"reasoning_started","request_id":"r","item_id":null}),
         json!({"event":"reasoning_delta","request_id":"r","item_id":null,"delta":"思考"}),
         json!({"event":"item_delta","request_id":"r","item_id":"i","delta":"译"}),
         json!({"event":"item_finished","request_id":"r","item_id":"i","translated_text":"译文"}),

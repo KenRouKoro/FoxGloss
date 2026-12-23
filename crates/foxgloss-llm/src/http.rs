@@ -2,8 +2,8 @@ use std::{collections::HashMap, error::Error, time::Duration};
 
 use eventsource_stream::{EventStreamError, Eventsource};
 use foxgloss_core::{
-    config::{ModelProfile, ProviderKind},
-    transport::HttpVersionPolicy,
+    config::ProviderKind,
+    transport::{HttpCompatConfig, HttpVersionPolicy},
 };
 use futures_util::StreamExt;
 use reqwest::{Certificate, Client, Version, header::ACCEPT};
@@ -26,12 +26,11 @@ pub(crate) struct Http {
 }
 
 impl Http {
-    fn build(
+    pub(super) fn build(
         &self,
-        profile: &ModelProfile,
+        compat: &HttpCompatConfig,
         version: HttpVersionPolicy,
     ) -> Result<Client, LlmError> {
-        let compat = &profile.transport.http_compat;
         let mut builder = Client::builder()
             .connect_timeout(Duration::from_millis(compat.connect_timeout_ms))
             .retry(reqwest::retry::never())
@@ -61,7 +60,7 @@ impl Http {
             if let Some(c) = cache.get(&model.id) {
                 c.clone()
             } else {
-                let c = self.build(model, compat.version)?;
+                let c = self.build(compat, compat.version)?;
                 cache.insert(model.id.clone(), c.clone());
                 c
             }
@@ -70,7 +69,7 @@ impl Http {
             Err(LlmError::Http2(_))
                 if compat.version == HttpVersionPolicy::Auto && compat.fallback_to_http1_1 =>
             {
-                let client = self.build(model, HttpVersionPolicy::ForceHttp1_1)?;
+                let client = self.build(compat, HttpVersionPolicy::ForceHttp1_1)?;
                 self.clients
                     .lock()
                     .await
@@ -83,7 +82,7 @@ impl Http {
     }
 }
 
-fn classify(err: reqwest::Error) -> LlmError {
+pub(super) fn classify(err: reqwest::Error) -> LlmError {
     let err = err.without_url();
     let mut cause = err.source();
     while let Some(e) = cause {
@@ -109,6 +108,7 @@ async fn send(client: &Client, req: &Request<'_>, out: &mut Output<'_>) -> Resul
         .as_deref()
         .ok_or_else(|| LlmError::MissingConfig("HTTP 地址".into()))?;
     let provider = req.profile.provider;
+    let endpoint = crate::catalog::complete_endpoint(provider, endpoint);
     let mut url = reqwest::Url::parse(&req.endpoint(endpoint)?)
         .map_err(|e| LlmError::InvalidConfig(format!("HTTP 地址无效，{e}")))?;
     if provider == ProviderKind::Gemini && !url.query_pairs().any(|(name, _)| name == "alt") {

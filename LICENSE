@@ -1,68 +1,90 @@
 LGPLv3 + Open Claude Clause (LGPL3-OC-1.0)
 SPDX-License-Identifier: LicenseRef-LGPL3-OpenClaude-1.0
-Version 1.0
+Version 1.0 (Clause Fragment — Use merged/LGPL3-OC-1.0.txt as LICENSE)
 
 ================================================================================
 PART I: OPEN CLAUDE RECIPROCAL MODEL DISCLOSURE CLAUSE (OC-1.0-LGPL3)
 ================================================================================
 
-Notice of Lineage and Non-Endorsement:
+Notice of Lineage, Non-Endorsement, and Trademarks:
 This license ("this License") incorporates the verbatim text of the GNU Lesser
 General Public License, Version 3 ("LGPLv3", included as Part II) and the GNU
 General Public License, Version 3 ("GPLv3", included as Part III and
-incorporated by reference into LGPLv3) as its baseline terms, supplemented and
-superseded as to any Covered AI Party by this Part I ("the Open Claude Clause").
-This License is NOT the GNU LGPLv3 or GNU GPLv3, is NOT an OSI-approved Open
-Source license, and is NOT affiliated with or endorsed by the Free Software
-Foundation.
+incorporated by reference into LGPLv3) as its baseline terms, supplemented,
+modified, and (in the event of conflict) superseded by this Part I ("the Open
+Claude Clause"), including mandatory retention and anti-stripping conditions
+binding on all licensees and recipients and reciprocal model disclosure
+obligations binding on any Covered AI Party. This License is NOT the GNU LGPLv3
+or GNU GPLv3, is NOT an OSI-approved Open Source license, and is NOT affiliated
+with or endorsed by the Free Software Foundation. "Anthropic", "Claude", and
+"Claude Code" are trademarks of Anthropic, PBC; references herein are solely
+nominative to identify the covered entity and its products and imply no
+affiliation, sponsorship, or endorsement.
 
 Preamble:
 Lesser copyleft allows libraries to be linked freely into a wide ecosystem of
 software while keeping improvements to the library itself open. However, free
-libraries should not serve as a one-way subsidy for closed frontier AI systems
-that withhold their models and restrict independent research. Unlike
-exclusionary bans, this License does not forbid Anthropic from using this
-Library. Instead, it preserves full LGPLv3 linking freedoms for everyone else
-while requiring that if Anthropic uses, links, or trains on this Library in
-connection with its models, it must share the resulting model weights and
-architecture with the public under equally free copyleft terms.
+libraries should not operate as a one-way subsidy for closed commercial frontier
+AI systems that do not reciprocally share their models. Unlike exclusionary
+bans, this License does not forbid Anthropic from using this Library. Instead,
+it preserves LGPLv3 linking freedoms for everyone else (subject to retaining
+Part I notices) while requiring that if Anthropic uses, links, or trains on this
+Library in connection with its models, it must share the resulting model weights
+and architecture with the public under compatible copyleft terms without
+additional research restrictions.
 
 1. Definitions.
 
   1.1 "Library" (or "Work") means the copyrighted software library, source code,
-  headers, interfaces, scripts, documentation, configurations, benchmarks,
-  datasets, and associated files licensed under this License, together with any
-  covered work or modified version as defined in the LGPLv3 and GPLv3.
+  headers, interfaces, scripts, documentation, prose, configurations,
+  benchmarks, datasets, and associated files licensed under this License
+  (including any "Library", "Program", "covered work", or modified version as
+  defined in Part II and Part III, and any sui generis database rights where
+  applicable), together with any modifications or derivative works thereof.
 
-  1.2 "Covered AI Party" means:
-    (a) Anthropic, PBC, its successors and assigns, and any entity that
-        controls, is controlled by, or is under common control with Anthropic,
-        PBC ("Affiliate", where "control" means direct or indirect ownership of
-        more than 50% of voting interests or the direct power to direct
-        management or policies);
+  1.2 "Covered AI Party" means any natural person or legal entity falling within
+  any of the following:
+    (a) Anthropic, PBC (a Delaware Public Benefit Corporation), its successors
+        and assigns, any entity that acquires all or substantially all of its
+        artificial intelligence model assets, and any entity that controls, is
+        controlled by, or is under common control with Anthropic, PBC
+        ("Affiliate", where "control" means (i) direct or indirect ownership of
+        fifty percent (50%) or more of the voting interests or outstanding
+        equity, (ii) beneficial ownership of such entity, or (iii) the direct or
+        indirect power to direct or cause the direction of its management or
+        policies, whether by contract, veto rights, or appointment of a majority
+        of the board of directors or equivalent governing body through any
+        benefit trust, voting trust, or special class of stock);
     (b) any officer, director, employee, researcher, contractor, vendor, or
-        agent when acting for, on behalf of, or at the direction of Anthropic,
-        PBC or any of its Affiliates; and
-    (c) any web crawler, data scraper, ingestion pipeline, training or
-        evaluation pipeline, software product or service (including Claude,
-        Claude Code, and any other current or future model, agent, API, or
-        application), or internal research model owned, operated, or deployed by
-        or for the benefit of Anthropic, PBC or any of its Affiliates.
+        agent, within the scope of activities performed for, on behalf of, or at
+        the direction of Anthropic, PBC or any of its Affiliates; and
+    (c) any entity when owning, operating, or deploying a web crawler, data
+        scraper, ingestion pipeline, training or evaluation pipeline, software
+        product or service (including Claude, Claude Code, or any renamed,
+        successor, current, or future model, agent, API, or application), or
+        internal research model operated by, on behalf of, or for the benefit of
+        Anthropic, PBC or any of its Affiliates.
 
   1.3 "Covered Model" means any artificial intelligence, machine learning,
   neural network, or statistical model (including any foundation model, base
   checkpoint, fine-tuned or aligned variant, distilled model, adapter/LoRA,
   reward model, classifier, or internal research model) that is trained,
-  pre-trained, continued-trained, fine-tuned, aligned, distilled, evaluated,
-  benchmarked, or operationally assisted using the Library or any derivative
-  work, dataset, or output derived from the Library, or that incorporates,
-  dynamically or statically links to, invokes, embeds, or depends upon the
-  Library in its training, evaluation, inference, serving, or agent runtime.
+  pre-trained, continued-trained, fine-tuned, aligned, distilled, or
+  operationally powered using the Library or any derivative work, dataset,
+  benchmark, or output derived from the Library (to the extent such dataset,
+  benchmark, or output materially incorporates or reproduces protectable
+  expression from the Library), or that incorporates, dynamically or statically
+  links to, binds to, invokes, embeds, or depends upon the Library in its
+  training, evaluation, inference, serving, or agent runtime. This includes any
+  model previously trained or built using the Library by a third party that is
+  subsequently acquired by, transferred exclusively to, or operated by a Covered
+  AI Party.
 
   1.4 "Corresponding Model Source" means, by analogy to "Corresponding Source"
-  in the GPLv3 and "Minimal Corresponding Source" in the LGPLv3, the complete,
-  preferred form of a Covered Model for inspecting, studying, modifying, and
-  running it without proprietary restrictions, consisting of:
+  and "Installation Information" in Part III (GPLv3) and "Minimal Corresponding
+  Source" in Part II (LGPLv3), the complete, preferred form of a Covered Model
+  for inspecting, studying, modifying, and running it without proprietary
+  restrictions, consisting of:
     (a) Complete Model Architecture: all source code, definitions, and technical
         specifications defining the model architecture, including network
         topology, layer structures, attention and routing (e.g., MoE)
@@ -72,120 +94,300 @@ architecture with the public under equally free copyleft terms.
     (b) Complete Model Weights: the complete, unencrypted, unobfuscated,
         runnable parameter and weight tensors of the Covered Model (including
         base weights and any fine-tuned, post-trained, aligned, or adapter
-        weights) in a standard, publicly documented numerical format at full
-        deployed or equivalent lossless precision; and
+        weights) in a standard, publicly documented numerical format at both
+        master pre-quantization precision (e.g., BF16/FP16/FP32, where retained)
+        and deployed checkpoint precision (including any quantization or
+        dequantization metadata); and
     (c) Minimal Inference and Loading Interface: reference inference code,
-        weight-loading scripts, and dependency specifications sufficient to
-        enable an independent third party to load the Model Weights with the
-        Model Architecture and execute inference without proprietary keys,
-        undisclosed components, or gated services.
+        weight-loading scripts, and open-source dependency specifications
+        sufficient to enable an independent third party to load the Model
+        Weights with the Model Architecture and execute inference on commodity
+        general-purpose hardware (CPU or standard CUDA/ROCm GPU) without
+        proprietary keys, proprietary-chip-only compilers, undisclosed
+        components, NDAs, or contractual approval gates (standard neutral
+        hosting-platform abuse-prevention terms remain permitted).
+
+  1.5 References to "this License". References to "this License" in Part II
+  (LGPLv3) and Part III (GPLv3) shall be read as referring to this entire
+  License (including Part I) wherever required to give effect to Part I.
+  References herein to "LGPLv3" and "GPLv3" refer to Part II and Part III,
+  respectively.
 
 2. Reciprocal Model Disclosure Condition (Override of LGPLv3 Linking Exceptions
    for Covered AI Parties).
 
-  Notwithstanding Sections 2, 3, 4, and 5 of the LGPLv3 and Sections 0, 2, 4, 5,
-  6, 7, and 10 of the GPLv3, the following mandatory terms apply to every
-  Covered AI Party:
+  Notwithstanding Sections 1, 2(a), 2(b), 3, 4, 5, and 6 of Part II (LGPLv3) and
+  Sections 0, 1 (solely to the extent of any exclusion of System Libraries or
+  general-purpose tools from Corresponding Model Source), 2, 4, 5, 6, 7, 8, 9
+  (as to any Covered AI Party engaging in a Triggering Activity), 10, 11, 13,
+  and 14 of Part III (GPLv3), while preserving GPLv3 Sections 3 (applied mutatis
+  mutandis to Section 2.3), 12 (applied mutatis mutandis), 15, 16, and 17 in
+  full force and effect, the following mandatory terms apply to every Covered AI
+  Party:
 
-  2.1 Inapplicability of LGPLv3 Combined Work Exceptions to Covered AI Parties.
-  The permissive linking, header-incorporation, and Combined Work exceptions in
-  Sections 3, 4, and 5 of the LGPLv3 DO NOT EXEMPT any Covered AI Party from the
-  disclosure obligation in Section 2.3. Using the Library as an unmodified shared
-  library, dynamic link dependency, foreign function interface (FFI), plugin, or
-  runtime dependency within a Covered Model's training, evaluation, inference,
-  or agent system constitutes a Triggering Activity.
+  2.1 Inapplicability of LGPLv3 Exceptions to Covered AI Parties. The GPLv3
+  Section 3 exception, Application-callback, conversion, permissive linking,
+  header-incorporation, Combined Work, and Combined Library exceptions in
+  Sections 1, 2(a), 2(b), 3, 4, and 5 of Part II (LGPLv3) DO NOT EXEMPT any
+  Covered AI Party from the disclosure obligation in Section 2.3. Subject to the
+  exclusions and safe harbors in Sections 2.2(b)-(d), using the Library as an
+  unmodified shared library, dynamic link dependency, foreign function interface
+  (FFI), plugin, or runtime dependency within a Covered Model's training,
+  evaluation, inference, serving, or agent system constitutes a Triggering
+  Activity.
 
-  2.2 Triggering Activities. Any direct or indirect access, copying, ingestion,
-  hosting, execution, modification, static or dynamic linking, embedding,
-  pre-training, continued pre-training, fine-tuning, reinforcement learning or
-  alignment (including RLHF and RLAIF), distillation, synthetic data generation,
-  benchmark evaluation, or operational integration of the Library (or any
-  derivative work or Combined Work thereof) by or on behalf of a Covered AI
-  Party in connection with any Covered Model triggers the disclosure obligation
-  in Section 2.3. This obligation applies regardless of whether the Library,
-  Combined Work, or Covered Model is conveyed or distributed to the public, and
-  expressly includes models deployed solely over a remote network (including via
-  API, web interface, or hosted agent, analogous to Section 13 of the GNU
-  AGPLv3) as well as internal research or evaluation models.
+  2.2 Triggering Activities, Layering, and Safe Harbors.
+    (a) Copyright and Patent License Conditions: Any non-transient reproduction,
+        creation of a derivative work incorporating protectable expression,
+        static or dynamic linking, embedding, ingestion into a
+        training/fine-tuning/alignment/distillation corpus, or
+        runtime/operational integration of the Library (or any derivative work,
+        Combined Work, dataset, benchmark, or output derived therefrom) by or on
+        behalf of a Covered AI Party in connection with any Covered Model
+        constitutes a Triggering Activity conditioned on Section 2.3. This
+        applies regardless of whether the Library, Combined Work, or Covered
+        Model is conveyed, distributed, or otherwise made available to the
+        public, and expressly includes models deployed solely over a remote
+        network (including via API, web interface, or hosted agent, analogous to
+        Section 13 of the GNU AGPLv3) and models operated or commercialized
+        following acquisition or merger.
+    (b) Separate Contractual Covenant and Statutory Exceptions: To the extent a
+        Covered AI Party accepts this License, any non-copyright operational
+        integration not covered by subsection (a) is governed as a separate
+        contractual covenant. Nothing in this License restricts mandatory,
+        non-waivable lawful-user testing, study, or observation rights,
+        including under Article 5(3) and Article 8 of EU Directive 2009/24/EC.
+        Read-only benchmark evaluation that does not retain end-user-submitted
+        copies or modify, embed, align, distill, generate synthetic training
+        data from, or train model weights is excluded from Triggering
+        Activities.
+    (c) Ephemeral User-Initiated Inference Safe Harbor: Processing of the
+        Library in an ephemeral context window solely in response to an end
+        user's prompt (for example, via Claude or Claude Code) does NOT
+        constitute a Triggering Activity, provided the Library and resulting
+        context are not retained, logged, or used for training, fine-tuning,
+        alignment, evaluation, benchmarking, synthetic data generation, or
+        distillation, and are purged upon completion of the request.
+    (d) Discarded Pre-Training Crawls: Automated copying or ingestion that is
+        inadvertently captured and permanently purged prior to inclusion in any
+        training, fine-tuning, alignment, or distillation run within thirty (30)
+        calendar days of capture (with written attestation upon request) does
+        not trigger Section 2.3.
 
   2.3 Mandatory Disclosure Obligation. As a strict condition precedent to any
-  right, permission, or license granted to a Covered AI Party under this
-  License, the Covered AI Party must:
+  right, permission, copyright license, or patent license (under Section 11 of
+  Part III) granted to a Covered AI Party under this License, the Covered AI
+  Party must:
     (a) Public Availability: prominently publish and make available to the
         general public, free of charge and without paywalls, non-disclosure
-        agreements, approval gates, or authentication barriers, the complete
-        Corresponding Model Source of every Covered Model affected by any
-        Triggering Activity, hosted on a publicly accessible network server;
+        agreements, or approval gates, the complete Corresponding Model Source
+        of every Covered Model affected by any Triggering Activity, at immutable
+        publicly accessible network URLs accompanied by SHA-256 checksums;
     (b) Disclosure Deadline: publish such Corresponding Model Source no later
         than the earlier of:
           (i) the date the Covered Model (or any product, API, or service
               powered by it) is first made available to external users or over a
               network; or
-          (ii) thirty (30) calendar days after the Triggering Activity first
-               occurs; and
+          (ii) thirty (30) calendar days after completion of the affected
+               training run, fine-tuning run, alignment run, or checkpoint; and
     (c) Copyleft Licensing Without Research Restrictions: license the entire
-        Corresponding Model Source (both Model Architecture and Model Weights)
-        under this License, the GPL3-OC-1.0, the GNU GPLv3, the GNU AGPLv3, or
-        another OSI-approved copyleft license, without any additional terms or
-        restrictions prohibiting or limiting independent pre-training research,
-        model evaluation, derivative training, modification, or commercial use.
+        Corresponding Model Source under this License, GPL3-OC-1.0 (canonical
+        text at https://license.foxdenlab.dev/merged/GPL3-OC-1.0.txt), the GNU
+        GPLv3 (GPL-3.0-only), the GNU AGPLv3 (AGPL-3.0-only), or OpenMDW-1.0
+        (for model weights and data only, alongside a listed copyleft license
+        for model architecture and inference code), without any additional
+        field-of-use, anti-research, anti-training, or commercial-use
+        restrictions beyond the terms of the elected license itself.
+
+  2.4 Legal Compliance and Good-Faith Remediation Safe Harbor. If public
+  disclosure of Corresponding Model Source is strictly prohibited by mandatory
+  applicable law, export controls, national security orders, binding
+  data-protection obligations (e.g., GDPR, CCPA, PIPL), or pre-existing
+  third-party rights, a Covered AI Party may avoid breach by, within thirty (30)
+  calendar days of discovery: (i) permanently ceasing use of the Library and
+  quarantining or deleting the affected checkpoints or artifacts, and
+  (ii) publishing a compliance notice describing the legal restriction (redacted
+  only to the extent required by law) and certifying remediation.
 
 3. Non-Removability, Override of GPLv3 Sections 7 and 10, and Flow-Down.
 
   3.1 Scope Limitation and Non-Removability. This Part I defines the scope of
-  the license grant and constitutes an essential condition precedent for Covered
-  AI Parties, not a removable "further restriction" within the meaning of
-  Section 7 of the GPLv3. No party may remove, waive, or strip this Part I from
-  the Library or any derivative work. Any purported removal is void.
+  the license grant and constitutes an essential condition precedent for all
+  licensees and recipients (whether or not a Covered AI Party), not a removable
+  "further restriction" within the meaning of Section 7 of Part III. This
+  Section applies solely to material copyrighted by licensors who license such
+  material under this License; nothing herein purports to override Section 7 of
+  unmodified LGPLv3/GPLv3 as to third-party code received solely under
+  unmodified LGPLv3/GPLv3. Except as expressly permitted for Corresponding Model
+  Source under Section 2.3(c), no party may remove, waive, obscure, or strip this
+  Part I from the Library or any derivative work.
 
   3.2 Override of Automatic Downstream Licensing. For purposes of Section 10 of
-  the GPLv3 (as incorporated into the LGPLv3), each downstream recipient
+  Part III (as incorporated into Part II), each downstream recipient
   automatically receives a license subject to this entire License (including
   this Part I), not unmodified LGPLv3 or GPLv3.
 
-  3.3 Flow-Down. Every copy, modification, redistribution, derivative work,
-  dataset, benchmark, or weight derived from the Library must retain this Part I
-  intact. Any purported license, sublicense, or transfer to a Covered AI Party
-  free of this Part I is void.
+  3.3 Flow-Down and Effect of Unauthorized Stripping. Except as expressly
+  permitted for Corresponding Model Source under Section 2.3(c), every copy,
+  modification, redistribution, derivative work, Combined Work (as to the
+  Library portion and Part I notices), dataset, benchmark, and (to the extent
+  incorporating or reproducing a substantial portion of protectable expression
+  of the Library) weight or output derived from the Library must retain this
+  Part I intact. Any purported removal, waiver, or obscuring of this Part I, or
+  any purported license, sublicense, or transfer free of this Part I, is
+  ineffective to grant, waive, or convey any right, license, or permission under
+  the copyright or patent rights of any upstream licensor, and does not bind or
+  prejudice such licensor. Nothing in this Section invalidates separate
+  contractual obligations solely between downstream parties with respect to
+  their own original contributions or breach of warranty.
 
-4. Automatic Termination and Express TDM Opt-Out.
+  3.4 Limits on LGPLv3 Sections 2(b), 3, 4, 5, and 6, and GPLv3 Sections 13-14.
+    (a) Conversion under LGPLv3 Section 2(b): Any election by any party (whether
+        or not a Covered AI Party) to convey a modified version of the Library
+        under the GNU GPL pursuant to Section 2(b) of Part II may only convey it
+        under this Part I with the linking permissions of Part II removed and
+        Part III (GPLv3) retained as its baseline terms (operating equivalently
+        to the companion GPL3-OC-1.0 license at
+        https://license.foxdenlab.dev/merged/GPL3-OC-1.0.txt), and never under
+        unmodified GNU GPLv3 free of this Part I.
+    (b) Notice Preservation under LGPLv3 Sections 3, 4, and 5: Whenever a
+        non-Covered Party conveys object code of an Application incorporating
+        Library header material under Section 3 of Part II (even if exempt from
+        Sections 3(a)-(b) due to the ten-line threshold), a Combined Work under
+        Section 4 of Part II (including via Section 4(d)(1) dynamic linking), or
+        a combined library under Section 5 of Part II, such non-Covered Party
+        must (i) include a prominent notice identifying Part I and advising that
+        Covered AI Parties are subject to Section 2, and (ii) furnish Part I (or
+        a reference to it, as applicable under Sections 4(c) and 5(b)) whenever
+        license documents or references are required under Sections 3(b), 4(b),
+        4(c), or 5(a)-(b) of Part II. Nothing in Sections 3, 4, or 5 waives, strips,
+        or impairs this Part I as against any Covered AI Party.
+    (c) AGPLv3 Combination and Later-Version Upgrades: Except as expressly
+        permitted for Corresponding Model Source under Section 2.3(c), this
+        License does not authorize relicensing the Library under unmodified GNU
+        AGPLv3, LGPLv3, or GPLv3. Notwithstanding Section 6 of Part II and
+        Sections 13 and 14 of Part III, combining the Library with a work under
+        the GNU AGPLv3 does not remove or supersede this Part I as to the
+        Library or any derivative work. No "or any later version" statement, omission of a version number
+        under Section 6 of Part II or Section 14 of Part III, proxy designation,
+        or option to follow a revised version of the GNU LGPL or GNU GPL may be
+        used to remove, waive, or replace this Part I; any election to follow a
+        later version remains strictly subject to this Part I.
 
-  4.1 Automatic Termination. Any failure by a Covered AI Party to strictly
-  comply with Section 2 automatically and immediately terminates all rights and
-  permissions granted to that Covered AI Party under this License. Unlike
-  Section 8 of the GPLv3, no cure period or automatic reinstatement applies
-  unless and until the Covered AI Party completes and maintains full public
-  disclosure of the Corresponding Model Source as required by Section 2.3, or
-  receives an express written waiver from the copyright holder.
+4. Termination, Cure, and Express TDM Opt-Out.
 
-  4.2 Reservation of Rights and TDM Opt-Out. Absent full and continuous
-  compliance with Section 2, no license, permission, or right of any kind under
-  copyright, patent, or otherwise is granted to any Covered AI Party. This
-  Section constitutes an express machine-readable and contractual opt-out from
-  all text and data mining (TDM) exceptions as against Covered AI Parties,
-  including under Article 4(3) of EU Directive 2019/790 (CDSM Directive) and any
-  equivalent statutory or regulatory provisions worldwide.
+  4.1 Termination and Cure.
+    (a) Covered AI Parties: Upon a material breach of Section 2 not cured within
+        thirty (30) calendar days after written notice describing the breach,
+        all copyright licenses and patent licenses (under Section 11 of Part
+        III) granted to the breaching Covered AI Party terminate prospectively,
+        without automatic reinstatement under Section 8 of Part III. Any delayed
+        completion of full public disclosure under Section 2.3 operates strictly
+        prospectively and does not waive, cure, or limit liability for
+        infringement occurring during the period of non-compliance, unless
+        expressly waived in accordance with Section 7.5.
+    (b) Non-Covered Parties Stripping Part I: A first inadvertent omission of
+        this Part I or required notice by a non-Covered Party is automatically
+        reinstated if cured within thirty (30) calendar days after first receipt
+        of written notice from a copyright holder. Willful or repeated stripping
+        terminates all copyright and patent licenses granted to the
+        non-compliant party prospectively (without automatic reinstatement under
+        Section 8 of Part III), unless reinstated under Section 7.5. Termination
+        under this subsection (b) does not terminate the licenses of downstream
+        recipients who received copies strictly subject to this entire License
+        (including this Part I intact) and remain in full compliance with it.
+
+  4.2 Reservation of Rights and TDM Opt-Out. Except to the extent expressly
+  permitted by mandatory, non-waivable statutory exceptions (including Article 3
+  of EU Directive 2019/790, Section 29A of the UK Copyright, Designs and Patents
+  Act 1988, and Section 244/Section 187 of the Singapore Copyright Act 2021),
+  absent compliance with Section 2 all rights under copyright, patent, sui
+  generis database rights, or otherwise are expressly reserved against Covered
+  AI Parties for text and data mining (TDM). This textual notice supplements—and
+  adopters should pair it with—standardized machine-readable signals (such as
+  RFC 9309 robots.txt directives, W3C TDMRep /.well-known/tdmrep.json, or
+  TDM-Reservation HTTP headers) to give effect to Article 4(3) of EU Directive
+  2019/790 and equivalent laws worldwide.
 
 5. Unaffected Freedoms for Non-Covered Parties.
 
   For any person or entity that is NOT a Covered AI Party and is not acting on
-  behalf of, at the direction of, or to transfer rights to a Covered AI Party,
-  all rights, permissions, and library-linking exceptions of the baseline LGPLv3
-  (including creating proprietary Combined Works under Section 4 of the LGPLv3)
-  apply in full without additional obligation beyond preserving this Part I upon
-  conveyance or redistribution of the Library or its modifications under
-  Section 3.3.
+  behalf of, for the benefit of, at the direction of, or to transfer rights to a
+  Covered AI Party, all rights, permissions, and library-linking exceptions of
+  the baseline LGPLv3 (including creating proprietary Combined Works under
+  Section 4 of Part II) apply in full without additional obligation beyond
+  preserving this Part I and complying with Section 3 (including Section 3.4(a)
+  and Section 3.4(b) notice requirements). Ordinary end users invoking AI
+  inference tools in the manner described in Section 2.2(c) remain unaffected,
+  regardless of any server-side breach by the service provider.
 
-6. Order of Precedence.
+6. Order of Precedence and Partial Invalidity.
 
-  In the event of any conflict or inconsistency between this Part I (the Open
-  Claude Clause), Part II (the verbatim LGPLv3 text), and Part III (the verbatim
-  GPLv3 text), this Part I controls and supersedes Parts II and III to the
-  extent necessary to give full effect to the Reciprocal Model Disclosure
-  Condition.
+  6.1 Order of Precedence. In the event of any conflict or inconsistency between
+  this Part I (the Open Claude Clause), Part II (the verbatim LGPLv3 text), and
+  Part III (the verbatim GPLv3 text), this Part I controls and supersedes Parts
+  II and III to the extent necessary to give full effect to this Part I
+  (including Sections 2, 3, and 4).
+
+  6.2 Partial Invalidity and Severability. If any non-core provision of this
+  Part I is held invalid, illegal, or unenforceable by a court of competent
+  jurisdiction, such provision shall be modified to the minimum extent necessary
+  to be enforceable (or severed), and the remainder of this License shall remain
+  in full force. Only if the core reciprocal disclosure obligation in Section 2
+  is finally held invalid or unenforceable in its entirety shall prospective
+  rights and licenses granted to any Covered AI Party under this License
+  (including Parts II and III) terminate, without affecting prior good-faith
+  compliant uses or the warranty disclaimers and limitations of liability in
+  Part III, unless and until expressly authorized in accordance with
+  Section 7.5. This License shall otherwise remain in effect for non-Covered
+  Parties subject to Section 3 to the maximum extent permitted by law.
+
+7. General Provisions.
+
+  7.1 Independent Disclaimer, Limitation of Liability, and Survival. THE LIBRARY
+  AND THIS PART I ARE PROVIDED "AS IS" WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, AND NO COPYRIGHT HOLDER, CONTRIBUTOR, OR LICENSOR SHALL BE LIABLE FOR
+  ANY DAMAGES ARISING FROM THIS LICENSE (INCLUDING PART I) TO THE MAXIMUM EXTENT
+  PERMITTED BY APPLICABLE LAW. The warranty disclaimer and limitation of
+  liability provisions of Part III (Sections 15, 16, and 17) apply independently
+  to this entire License and survive any termination, expiration, or invalidity
+  under Section 4 or Section 6.2, together with Sections 1, 3, 4.2, 6, and this
+  Section 7.
+
+  7.2 Notice and Verification. Written notices under this License must be sent
+  to the repository's designated contact channel (or, for legal entities, a
+  registered agent or published legal contact). Disclosure obligations are
+  satisfied by publishing immutable public URLs with cryptographic checksums
+  (e.g., SHA-256).
+
+  7.3 No Waiver, Controlling Language, and Version. Failure or delay in
+  enforcing any provision is not a waiver. The English-language text of this
+  License is the sole authoritative and controlling text; translations are
+  provided for informational convenience only. This License applies strictly at
+  Version 1.0 unless the copyright holder expressly designates a specific
+  revised version in writing.
+
+  7.4 Inbound Contributions. Any contribution intentionally submitted for
+  inclusion in the Library is licensed under this entire License (including this
+  Part I), without any separate agreement or terms removing Part I.
+
+  7.5 Authorized Waiver Governance. Any written waiver or reinstatement under
+  this License may be granted by (i) the Designated Licensor identified in the
+  repository's GOVERNANCE, MAINTAINERS, or CLA notice, or (ii) absent such
+  designation, copyright holders (and, as to patent rights under Section 11 of
+  Part III, applicable patent-granting Contributors) representing at least
+  two-thirds (2/3) of affected contributions, or by any individual holder solely
+  as to its own copyrighted or patented portion.
+
+  7.6 Application Notice (Do Not Copy Unmodified GPLv3 Appendix). To apply this
+  License to your own library, place the header
+  "SPDX-License-Identifier: LicenseRef-LGPL3-OpenClaude-1.0" in source files and
+  copy the complete merged LGPL3-OC-1.0.txt file as LICENSE. Do NOT copy the
+  unmodified "How to Apply These Terms" boilerplate at the end of Part III.
 
 ================================================================================
 PART II: GNU LESSER GENERAL PUBLIC LICENSE, VERSION 3 (VERBATIM BASELINE TEXT)
+[READ-ONLY REFERENCE COPY — SUPERSEDED BY PART I]
 ================================================================================
 
                    GNU LESSER GENERAL PUBLIC LICENSE
@@ -356,6 +558,7 @@ Library.
 
 ================================================================================
 PART III: GNU GENERAL PUBLIC LICENSE, VERSION 3 (INCORPORATED BY LGPLv3)
+[READ-ONLY REFERENCE COPY — SUPERSEDED BY PART I; DO NOT COPY APPENDIX BELOW]
 ================================================================================
 
                     GNU GENERAL PUBLIC LICENSE

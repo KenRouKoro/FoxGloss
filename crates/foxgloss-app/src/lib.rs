@@ -1,3 +1,4 @@
+mod i18n;
 mod platform;
 pub mod services;
 mod translation;
@@ -9,6 +10,7 @@ use foxgloss_capture::{
 };
 use foxgloss_core::{config::*, geometry::CaptureRegion};
 use foxui_nsh as fox;
+use i18n::Localize;
 use nsh_core::{element::desktop, prelude::*};
 use services::{Desktop, Engines, Services};
 use std::{collections::BTreeMap, sync::Arc};
@@ -22,11 +24,17 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    match platform::startup().and_then(|(config, services)| mount(config, services)) {
+    let mut language = UiLanguage::System;
+    match platform::startup().and_then(|(config, services)| {
+        language = config.ui_language;
+        mount(config, services)
+    }) {
         Ok(view) => view,
         Err(error) => {
             log::error!("{error}");
             fox::install(false);
+            let text = move |source| i18n::get(language, source);
+            fox::provide_localizer(move |source| text(source).into());
             view().child(
                 desktop::window()
                     .id("startup")
@@ -42,17 +50,28 @@ pub fn App() -> impl IntoElement {
                     .on_open_change(|_| desktop::quit())
                     .content(move || {
                         let edit = fox::edit_menu_host();
-                        fox::group()
-                            .flex_1()
+                        ui::paper()
                             .child(edit)
+                            .child(ui::title_bar(
+                                text("FoxGloss 启动失败"),
+                                text("关闭"),
+                                desktop::quit,
+                            ))
                             .child(
-                                view()
-                                    .window_drag(true)
-                                    .h(px(36.))
-                                    .child(fox::heading("启动失败")),
+                                fox::layout_content()
+                                    .scroll(fox::ScrollMode::Adaptive)
+                                    .child(
+                                        fox::label(error.clone())
+                                            .text_color(|| fox::theme().destructive)
+                                            .selectable(true),
+                                    ),
                             )
-                            .child(fox::label(error.clone()))
-                            .child(fox::btn("退出", desktop::quit))
+                            .child(
+                                fox::layout_footer()
+                                    .bordered()
+                                    .child(fox::spacer())
+                                    .child(fox::btn(text("退出"), desktop::quit)),
+                            )
                     }),
             )
         }
@@ -65,6 +84,7 @@ pub(crate) struct AppStore {
     services: Stored<Services>,
     engines: Stored<Engines>,
     config: Signal<AppConfig>,
+    language: Memo<UiLanguage>,
     quick: Translation,
     photo: Translation,
     selector: Surface,
@@ -73,18 +93,18 @@ pub(crate) struct AppStore {
     monitors: Stored<Vec<MonitorInfo>>,
     overlay: Stored<bool>,
     notice: Signal<String>,
-    hotkey_errors: Signal<BTreeMap<ActionId, String>>,
+    hotkey_errors: Signal<BTreeMap<ActionId, platform::ShortcutIssue>>,
     recording: Signal<Option<ActionId>>,
 }
 
 pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
     desktop::set_quit_mode(nsh_core::desktop::QuitMode::Explicit);
-    let engines =
-        (services.engines)(&config, services.secrets.clone()).map_err(|e| e.to_string())?;
+    let engines = (services.engines)(&config, services.secrets.clone())
+        .map_err(|e| e.localized(config.ui_language))?;
     services
         .desktop
         .configure_clipboard(config.clipboard_watch.clone())
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.localized(config.ui_language))?;
     let theme = &config.theme;
     fox::install_with_palette(
         match theme.appearance {
@@ -104,9 +124,11 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
     if theme.appearance == ThemeAppearance::System {
         set_color_scheme(Appearance::System);
     }
+    let config = signal(config);
     let app = AppStore {
         owner: Owner::current(),
-        config: signal(config),
+        config,
+        language: computed(move || config.with(|c| c.ui_language.resolved())),
         services: stored(services),
         engines: stored(engines),
         quick: Translation::new(WindowKind::QuickTranslate),
@@ -120,6 +142,7 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
         hotkey_errors: signal(BTreeMap::new()),
         recording: signal(None),
     };
+    fox::provide_localizer(move |source| app.text(source).into());
     platform::listen(app)?;
     cleanup(move || {
         for surface in [
@@ -134,29 +157,50 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
     Ok(view()
         .child(
             app.settings
-                .render("settings", "FoxGloss 设置", move || ui::settings(app)),
+                .render("settings", app.text_fn("FoxGloss 设置"), move || {
+                    ui::settings(app)
+                }),
         )
         .child(
             app.quick
                 .surface
-                .render("quick_translate", "快译", move || ui::quick(app)),
-        )
-        .child(
-            app.selector
-                .render("screenshot_selector", "截图选区", move || {
-                    ui::selector(app)
+                .render("quick_translate", app.text_fn("快译"), move || {
+                    ui::quick(app)
                 }),
         )
-        .child(
-            app.photo
-                .surface
-                .render("screenshot_translate", "提字翻译", move || {
-                    ui::screenshot(app)
-                }),
+        .child(app.selector.render(
+            "screenshot_selector",
+            app.text_fn("截图选区"),
+            move || ui::selector(app),
         ))
+        .child(app.photo.surface.render(
+            "screenshot_translate",
+            app.text_fn("提字翻译"),
+            move || ui::screenshot(app),
+        )))
 }
 
 impl AppStore {
+    pub(crate) fn language(self) -> UiLanguage {
+        self.language.get()
+    }
+
+    pub(crate) fn text(self, source: &'static str) -> String {
+        i18n::get(self.language(), source).to_owned()
+    }
+
+    fn message(self, source: &'static str, args: &[&dyn std::fmt::Display]) -> String {
+        i18n::format(self.language(), source, args)
+    }
+
+    pub(crate) fn text_fn(self, source: &'static str) -> impl Fn() -> String + Copy + 'static {
+        move || self.text(source)
+    }
+
+    pub(crate) fn language_options(self) -> Vec<(String, String)> {
+        i18n::language_options(self.language())
+    }
+
     fn runtime(self) -> tokio::runtime::Handle {
         self.services.with(|s| s.runtime.handle().clone())
     }
@@ -167,20 +211,24 @@ impl AppStore {
         self.settings.show(Default::default());
     }
 
-    fn report(self, message: impl ToString) {
-        self.notice.set(message.to_string());
+    fn describe(self, message: &impl Localize) -> String {
+        message.localized(self.language())
+    }
+
+    fn report(self, message: impl Localize) {
+        self.notice.set(self.describe(&message));
         self.settings();
     }
 
     fn save(self, config: AppConfig) -> Result<(), String> {
-        config.validate().map_err(|e| e.to_string())?;
+        config.validate().map_err(|e| self.describe(&e))?;
         let before = self.config.get_untracked();
         let rebuild = before.agent_profiles != config.agent_profiles
             || before.model_profiles != config.model_profiles
             || before.ocr != config.ocr;
         self.services.with(|s| {
             let engines = if rebuild {
-                Some((s.engines)(&config, s.secrets.clone()).map_err(|e| e.to_string())?)
+                Some((s.engines)(&config, s.secrets.clone()).map_err(|e| self.describe(&e))?)
             } else {
                 None
             };
@@ -188,15 +236,18 @@ impl AppStore {
             if watch {
                 s.desktop
                     .configure_clipboard(config.clipboard_watch.clone())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| self.describe(&e))?;
             }
             if let Err(e) = config.save(&s.config_path) {
+                let e = self.describe(&e);
                 if watch {
                     s.desktop
                         .configure_clipboard(before.clipboard_watch)
-                        .map_err(|undo| format!("{e}，还原失败，{undo}"))?;
+                        .map_err(|undo| {
+                            self.message("{}，还原失败，{}", &[&e, &self.describe(&undo)])
+                        })?;
                 }
-                return Err(e.to_string());
+                return Err(e);
             }
             if let Some(engines) = engines {
                 self.engines.replace(engines);
