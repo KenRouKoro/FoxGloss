@@ -697,7 +697,9 @@ fn thinking_stream_is_visible_then_collapsed() -> Test {
 
 #[test]
 fn screenshot_content_stretches_with_text_and_respects_screen_limit() -> Test {
-    let mut s = Session::start(configured(), ScreenshotTextTranslate)?;
+    let mut config = configured();
+    config.model_profiles[0].reasoning.expose_reasoning_stream = false;
+    let mut s = Session::start(config, ScreenshotTextTranslate)?;
     let app = &mut s.app;
     select(app)?;
     app.wait_for("zh-CN 译文 初次识别")?;
