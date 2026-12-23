@@ -95,6 +95,19 @@ impl OcrRegistry {
             .collect()
     }
 
+    fn provider(&self, id: &str) -> Result<&dyn OcrProvider, OcrError> {
+        self.sources
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| OcrError::InvalidConfig(format!("未配置 OCR 源 {id}")))?
+            .provider()
+    }
+
+    /// 仅预加载指定的已启用源。调用方需要使用阻塞线程。
+    pub fn preload(&self, id: &str) -> Result<(), OcrError> {
+        self.provider(id)?.preload()
+    }
+
     /// 仅调用指定源。
     pub async fn recognize_with(
         &self,
@@ -104,12 +117,7 @@ impl OcrRegistry {
         cancel: CancellationToken,
     ) -> Result<OcrDocument, OcrError> {
         check_cancel(&cancel)?;
-        let provider = self
-            .sources
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| OcrError::InvalidConfig(format!("未配置 OCR 源 {id}")))?
-            .provider()?;
+        let provider = self.provider(id)?;
         provider.is_available_for(opts)?;
         provider.recognize(region, opts, cancel).await
     }
@@ -147,6 +155,7 @@ fn build(
             model_dir,
             use_directml,
             threads,
+            ..
         } => Box::new(PaddleOcrOnnx::new(id, model_dir, *use_directml, *threads)),
         OcrProviderConfig::WindowsOneOcrProbe { .. } => Box::new(WindowsOneOcrProbe::new(id)),
         OcrProviderConfig::VisionLlm {

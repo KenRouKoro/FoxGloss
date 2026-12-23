@@ -46,6 +46,11 @@ pub trait OcrProvider: Send + Sync {
     fn id(&self) -> &str;
     fn is_available(&self) -> Result<(), OcrUnavailableReason>;
 
+    /// 在阻塞线程上预加载本地模型，不发送识别请求。
+    fn preload(&self) -> Result<(), OcrError> {
+        Ok(())
+    }
+
     /// 允许单次指定的语言覆盖源的默认语言。
     fn is_available_for(&self, _opts: &OcrOptions) -> Result<(), OcrUnavailableReason> {
         self.is_available()

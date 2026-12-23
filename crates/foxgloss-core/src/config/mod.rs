@@ -218,6 +218,7 @@ impl Default for OcrSettings {
             provider: OcrProviderConfig::PaddleOcrOnnx {
                 model_dir: "models/pp-ocrv5".into(),
                 use_directml: false,
+                preload: false,
                 threads: None,
             },
         };

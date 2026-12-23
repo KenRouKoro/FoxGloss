@@ -39,6 +39,8 @@ struct Device {
     crops: Mutex<Vec<(Option<String>, CaptureRegion, CancellationToken)>>,
     shots: AtomicUsize,
     warms: AtomicUsize,
+    preloads: Mutex<Vec<String>>,
+    preload_failure: Mutex<Option<OcrError>>,
     next_selection: Mutex<Option<SelectionOutcome>>,
     next_reply: Mutex<Option<Result<String, LlmError>>>,
     pause_thinking: Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -132,6 +134,15 @@ impl TranslationEngine for Device {
 
 #[async_trait]
 impl Recognizer for Device {
+    fn preload(&self, source: &str) -> Result<(), OcrError> {
+        self.preloads.lock().unwrap().push(source.into());
+        self.preload_failure
+            .lock()
+            .unwrap()
+            .take()
+            .map_or(Ok(()), Err)
+    }
+
     async fn read(
         &self,
         source: Option<&str>,
@@ -1429,6 +1440,7 @@ fn ocr_order_and_online_profiles() -> Test {
     app.press("PaddleOCR ONNX")?;
     app.wait_for("使用 DirectML 加速")?;
     app.press("使用 DirectML 加速")?;
+    app.press("启动时预加载模型")?;
     app.press("新增 HTTP 源")?;
     app.type_text("label:HTTP 端点", "https://example.invalid/ocr")?;
     app.type_text("id:api-key", "ocr-test-value")?;
@@ -1446,6 +1458,7 @@ fn ocr_order_and_online_profiles() -> Test {
         &config.ocr.profiles[1].provider,
         PaddleOcrOnnx {
             use_directml: true,
+            preload: true,
             ..
         }
     ));
@@ -2040,6 +2053,111 @@ fn english_failure_messages_fit_beside_save_and_follow_language_changes() -> Tes
 }
 
 #[test]
+fn paddle_preload_respects_saved_settings_and_skips_disabled_sources() -> Test {
+    use foxgloss_core::ocr::{OcrProviderConfig, OcrUnavailableReason};
+    let mut config = configured();
+    let mut disabled = config.ocr.profiles[1].clone();
+    disabled.id = "disabled".into();
+    disabled.name = "Disabled".into();
+    disabled.enabled = false;
+    let OcrProviderConfig::PaddleOcrOnnx { preload, .. } = &mut disabled.provider else {
+        panic!("missing PaddleOCR profile")
+    };
+    *preload = true;
+    config.ocr.profiles.push(disabled);
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-3")?;
+    app.press("id:tab-3")?;
+    app.press("label:OCR 配置")?;
+    app.press("PaddleOCR ONNX")?;
+    app.press("id:paddle-preload")?;
+    assert!(s.device.preloads.lock().unwrap().is_empty());
+    *s.device.preload_failure.lock().unwrap() =
+        Some(OcrUnavailableReason::MissingModel("test.onnx".into()).into());
+    app.press("id:save")?;
+    app.wait_for("预加载失败，未找到 OCR 模型 test.onnx")?;
+    app.press("使用 DirectML 加速")?;
+    assert!(!app.shows("预加载失败，未找到 OCR 模型 test.onnx"));
+    assert_eq!(s.device.preloads.lock().unwrap().len(), 1);
+    app.press("id:save")?;
+    app.wait_for("模型已预加载")?;
+    app.press("id:tab-1")?;
+    app.type_text("label:模型 ID", "-new")?;
+    app.press("id:save")?;
+    app.wait_for("已保存")?;
+    app.press("id:tab-3")?;
+    app.wait_for("模型已预加载")?;
+    app.press("id:paddle-preload")?;
+    app.press("id:save")?;
+    app.wait_for("已保存")?;
+    app.press("id:paddle-preload")?;
+    assert!(!app.shows("模型已预加载"));
+    assert_eq!(
+        *s.device.preloads.lock().unwrap(),
+        ["paddle_ocr_onnx", "paddle_ocr_onnx"]
+    );
+    assert!(matches!(
+        s.config().ocr.profiles[1].provider,
+        OcrProviderConfig::PaddleOcrOnnx { preload: false, .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn paddle_preload_controls_fit_all_languages_at_minimum_width() -> Test {
+    use foxgloss_core::ocr::OcrProviderConfig;
+    for (lang, caption, ready) in [
+        (UiLanguage::ZhCn, "启动时预加载模型", "模型已预加载"),
+        (
+            UiLanguage::En,
+            "Preload models at startup",
+            "Models preloaded",
+        ),
+        (
+            UiLanguage::Ja,
+            "起動時にモデルを読み込む",
+            "モデルの読み込み完了",
+        ),
+        (
+            UiLanguage::Ko,
+            "시작할 때 모델 미리 로드",
+            "모델 미리 로드 완료",
+        ),
+        (
+            UiLanguage::KoKp,
+            "기동할 때 모형을 미리 적재",
+            "모형 사전적재 완료",
+        ),
+        (
+            UiLanguage::Ru,
+            "Загружать модели при запуске",
+            "Модели загружены",
+        ),
+    ] {
+        let mut config = configured();
+        config.ui_language = lang;
+        config.theme.reduce_motion = true;
+        config.ocr.profiles.swap(0, 1);
+        let OcrProviderConfig::PaddleOcrOnnx { preload, .. } = &mut config.ocr.profiles[0].provider
+        else {
+            panic!("missing PaddleOCR profile")
+        };
+        *preload = true;
+        let mut s = Session::start(config, OpenSettings)?;
+        let app = &mut s.app;
+        app.wait_for("id:tab-3")?;
+        app.set_viewport(size(px(680.), px(480.)))?;
+        app.press("id:tab-3")?;
+        app.wait_for(ready)?;
+        assert_text_fits(app, caption);
+        assert_text_fits(app, ready);
+        assert_eq!(*s.device.preloads.lock().unwrap(), ["paddle_ocr_onnx"]);
+    }
+    Ok(())
+}
+
+#[test]
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Test {
     use foxgloss_core::ocr::OcrProviderConfig;
@@ -2055,6 +2173,7 @@ fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Tes
     source.provider = OcrProviderConfig::PaddleOcrOnnx {
         model_dir: dir.path().display().to_string(),
         use_directml: false,
+        preload: true,
         threads: None,
     };
     // Even a non-bundled build fails locally before it can download anything.
@@ -2067,9 +2186,11 @@ fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Tes
     app.press("id:tab-3")?;
     app.press("label:OCR configuration")?;
     app.press("PaddleOCR ONNX")?;
+    app.wait_for("Models preloaded")?;
     app.press("id:install-paddle")?;
     app.wait_for(&format!("Verification failed for {}. The original file was kept. Choose another folder or move the file.", PADDLE_MODEL_FILES[0]))?;
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+    assert_eq!(s.device.preloads.lock().unwrap().len(), 1);
     assert_english(app);
     if !PADDLE_BUNDLED {
         return Ok(());
@@ -2087,6 +2208,8 @@ fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Tes
         dir.path().display()
     ))?;
     assert!(app.screen().enabled("id:install-paddle")?);
+    app.wait_for("Models preloaded")?;
+    assert_eq!(s.device.preloads.lock().unwrap().len(), 2);
     assert_english(app);
     Ok(())
 }

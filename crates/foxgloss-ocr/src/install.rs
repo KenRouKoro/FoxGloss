@@ -3,7 +3,7 @@ use std::{
     env, fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -137,9 +137,11 @@ pub fn paddle_runtime_present(dir: &Path) -> bool {
 }
 
 pub(crate) fn init_runtime(dir: &Path) -> Result<(), PaddleInstallError> {
-    // ort 在进程中只加载一次。仅缓存成功结果，允许安装后直接重试。
-    static READY: OnceLock<()> = OnceLock::new();
-    if READY.get().is_some() {
+    // Installation, preload and the first capture may race. Only a successful
+    // initialization is permanent, so installing a missing DLL allows a retry.
+    static READY: Mutex<bool> = Mutex::new(false);
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if *ready {
         return Ok(());
     }
     let path = if let Some(custom) = external_runtime() {
@@ -158,7 +160,7 @@ pub(crate) fn init_runtime(dir: &Path) -> Result<(), PaddleInstallError> {
         .into()
     };
     ort::init_from(path).map_err(|e| PaddleInstallError::Runtime(e.to_string()))?;
-    let _ = READY.set(());
+    *ready = true;
     Ok(())
 }
 

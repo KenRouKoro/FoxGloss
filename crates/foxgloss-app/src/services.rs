@@ -11,6 +11,9 @@ impl<T: CaptureBackend + SelectionBackend + ClipboardWatcher> Desktop for T {}
 
 #[async_trait]
 pub trait Recognizer: Send + Sync {
+    /// Run on a blocking worker, after settings have been committed.
+    fn preload(&self, source: &str) -> Result<(), OcrError>;
+
     async fn read(
         &self,
         source: Option<&str>,
@@ -21,6 +24,10 @@ pub trait Recognizer: Send + Sync {
 
 #[async_trait]
 impl Recognizer for OcrRegistry {
+    fn preload(&self, source: &str) -> Result<(), OcrError> {
+        OcrRegistry::preload(self, source)
+    }
+
     async fn read(
         &self,
         source: Option<&str>,

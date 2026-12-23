@@ -1,5 +1,6 @@
 mod i18n;
 mod platform;
+mod preload;
 pub mod services;
 mod translation;
 mod ui;
@@ -83,6 +84,7 @@ pub(crate) struct AppStore {
     owner: Owner,
     services: Stored<Services>,
     engines: Stored<Engines>,
+    preload: preload::Preload,
     config: Signal<AppConfig>,
     language: Memo<UiLanguage>,
     quick: Translation,
@@ -131,6 +133,7 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
         language: computed(move || config.with(|c| c.ui_language.resolved())),
         services: stored(services),
         engines: stored(engines),
+        preload: preload::Preload::new(),
         quick: Translation::new(WindowKind::QuickTranslate),
         photo: Translation::new(WindowKind::ScreenshotTranslate),
         selector: Surface::new(WindowKind::ScreenshotSelector),
@@ -144,6 +147,7 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
     };
     fox::provide_localizer(move |source| app.text(source).into());
     platform::listen(app)?;
+    app.preload_ocr();
     cleanup(move || {
         for surface in [
             app.quick.surface,
@@ -226,6 +230,14 @@ impl AppStore {
         let rebuild = before.agent_profiles != config.agent_profiles
             || before.model_profiles != config.model_profiles
             || before.ocr != config.ocr;
+        let rebuild_ocr = before.ocr != config.ocr
+            || before.model_profiles != config.model_profiles
+                && config.ocr.profiles.iter().any(|p| {
+                    matches!(
+                        p.provider,
+                        foxgloss_core::ocr::OcrProviderConfig::VisionLlm { .. }
+                    )
+                });
         self.services.with(|s| {
             let engines = if rebuild {
                 Some((s.engines)(&config, s.secrets.clone()).map_err(|e| self.describe(&e))?)
@@ -249,12 +261,20 @@ impl AppStore {
                 }
                 return Err(e);
             }
-            if let Some(engines) = engines {
-                self.engines.replace(engines);
+            if let Some(mut engines) = engines {
+                if !rebuild_ocr {
+                    engines.ocr = self.engines.with(|old| old.ocr.clone());
+                }
+                let previous = self.engines.replace(engines);
+                // Releasing ONNX and DirectML sessions can also be expensive.
+                s.runtime.spawn_blocking(move || drop(previous));
             }
             Ok(())
         })?;
         self.config.set(config);
+        if rebuild_ocr {
+            self.preload_ocr();
+        }
         Ok(())
     }
 

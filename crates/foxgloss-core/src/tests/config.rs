@@ -171,8 +171,14 @@ fn initial_config_uses_local_ocr_and_keeps_clipboard_watch_off() {
     assert_eq!(ocr.fallback_chain, [ocr.profiles[1].id.as_str()]);
     assert!(matches!(
         ocr.profiles[1].provider,
-        OcrProviderConfig::PaddleOcrOnnx { .. }
+        OcrProviderConfig::PaddleOcrOnnx { preload: false, .. }
     ));
+    let mut legacy = serde_json::to_value(&ocr).unwrap();
+    legacy["profiles"][1]["provider"]
+        .as_object_mut()
+        .unwrap()
+        .remove("preload");
+    assert_eq!(serde_json::from_value::<OcrSettings>(legacy).unwrap(), ocr);
 }
 
 #[test]

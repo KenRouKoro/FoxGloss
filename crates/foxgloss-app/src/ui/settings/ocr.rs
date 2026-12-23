@@ -216,7 +216,6 @@ impl Installer {
             return;
         }
         let dir = model_dir(d);
-        d.put("/provider/model_dir", dir.to_string_lossy().to_string());
         self.dir.set(dir.clone());
         let cancel = self.cancel.get();
         self.status.set(InstallStatus::Preparing);
@@ -237,6 +236,11 @@ impl Installer {
                     }
                 };
                 self.status.set(match result {
+                    Ok(Ok(())) => {
+                        // Models may have been missing at startup. Retry saved sources only.
+                        editor.app.preload_ocr();
+                        InstallStatus::Finished(Ok(()))
+                    }
                     Ok(result) => InstallStatus::Finished(result),
                     Err(e) => InstallStatus::Interrupted(e),
                 });
@@ -247,6 +251,30 @@ impl Installer {
 
 fn model_dir(d: Draft) -> PathBuf {
     PaddleOcrOnnx::resolve_model_dir(Path::new(&d.text("/provider/model_dir")))
+}
+
+fn preload_status(d: Draft) -> String {
+    use crate::preload::State;
+    let id = d.id();
+    let saved = d.app.config.with(|config| {
+        config.ocr.profiles.iter().any(|p| {
+            p.id == id
+                && p.enabled
+                && d.get("/enabled") == true
+                && d.get("/provider") == json!(p.provider)
+        })
+    });
+    d.app
+        .preload
+        .states
+        .with(|states| match states.get(&id).filter(|_| saved) {
+            Some(State::Loading) => d.app.text("正在预加载模型…"),
+            Some(State::Ready) => d.app.text("模型已预加载"),
+            Some(State::Failed(error)) => {
+                d.app.message("预加载失败，{}", &[&d.app.describe(error)])
+            }
+            None => d.app.text("占用内存或显存，缩短首次识别的等待时间。"),
+        })
 }
 
 fn provider(editor: Editor, d: Draft) -> View {
@@ -307,7 +335,13 @@ fn provider(editor: Editor, d: Draft) -> View {
             .child(d.toggle("使用 DirectML 加速", "/provider/use_directml"))
             .child(fox::sub(d.app.text_fn(
                 "需要 ONNX Runtime 1.18 或更高版本。可用 ORT_DYLIB_PATH 指定运行库。",
-            ))),
+            )))
+            .child(
+                d.toggle("启动时预加载模型", "/provider/preload")
+                    .test_id("paddle-preload")
+                    .disabled(move || d.get("/enabled") != true),
+            )
+            .child(fox::sub(move || preload_status(d)).test_id("paddle-preload-status")),
         "vision_llm" => fox::column()
             .child(editor.model_pick(d, "/provider/model_profile_id", true))
             .child(d.optional("识别提示词", "/provider/prompt_override"))

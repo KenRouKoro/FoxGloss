@@ -192,6 +192,13 @@ pub(super) fn get(source: &str) -> &str {
         "坐标 JSONPath" => "Bounding box JSONPath",
         "PaddleOCR 模型目录" => "PaddleOCR model folder",
         "使用 DirectML 加速" => "Use DirectML acceleration",
+        "启动时预加载模型" => "Preload models at startup",
+        "正在预加载模型…" => "Preloading models…",
+        "模型已预加载" => "Models preloaded",
+        "预加载失败，{}" => "Preload failed. {}",
+        "占用内存或显存，缩短首次识别的等待时间。" => {
+            "Uses RAM or GPU memory to speed up the first recognition."
+        }
         "识别提示词" => "Recognition prompt",
         "请求文字坐标" => "Request text coordinates",
         "连接超时（ms）" => "Connection timeout (ms)",

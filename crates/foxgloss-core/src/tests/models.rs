@@ -96,6 +96,7 @@ fn all_ocr_providers_have_distinct_kind_tags() {
             PaddleOcrOnnx {
                 model_dir: "models".into(),
                 use_directml: true,
+                preload: true,
                 threads: Some(2),
             },
         ),

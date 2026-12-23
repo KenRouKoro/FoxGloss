@@ -20,6 +20,10 @@ async fn paddle_reports_missing_and_empty_files() {
         provider.is_available(),
         Err(OcrUnavailableReason::MissingModel(_))
     ));
+    assert!(matches!(
+        provider.preload(),
+        Err(OcrError::Unavailable(OcrUnavailableReason::MissingModel(_)))
+    ));
     let region = CaptureRegion {
         image_rgba: vec![255; 4],
         width: 1,
@@ -206,6 +210,90 @@ async fn paddle_reads_printed_text_when_models_are_installed() {
     assert!(doc.full_text.contains("Hello"));
     assert!(doc.lines[0].bbox.unwrap().quad.is_some());
     assert!(doc.lines[0].confidence.is_some());
+}
+
+#[cfg(all(windows, feature = "paddle-onnx"))]
+#[tokio::test]
+async fn paddle_retries_after_install_and_reuses_the_preloaded_sessions() {
+    let Some(dir) = std::env::var_os("FOXGLOSS_PADDLE_MODEL_DIR").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let local = tempfile::tempdir().unwrap();
+    let provider = PaddleOcrOnnx::new("paddle", local.path(), false, Some(2));
+    assert!(matches!(
+        provider.preload(),
+        Err(OcrError::Unavailable(OcrUnavailableReason::MissingModel(_)))
+    ));
+    // Load the process-wide DLL from its stable path, outside the temporary folder.
+    PaddleOcrOnnx::new("runtime", &dir, false, Some(2))
+        .is_available()
+        .unwrap();
+    for name in PADDLE_MODEL_FILES {
+        std::fs::copy(dir.join(name), local.path().join(name)).unwrap();
+    }
+    let worker = provider.clone();
+    let preload = tokio::task::spawn_blocking(move || worker.preload());
+    let second = provider.clone();
+    tokio::task::spawn_blocking(move || second.preload())
+        .await
+        .unwrap()
+        .unwrap();
+    preload.await.unwrap().unwrap();
+    // Only the temporary copies are removed. A fresh read from disk would fail.
+    for name in PADDLE_MODEL_FILES {
+        std::fs::remove_file(local.path().join(name)).unwrap();
+    }
+    provider.is_available().unwrap();
+    let doc = provider
+        .recognize(
+            &printed_text("arial.ttf", "Hello World 123"),
+            &OcrOptions::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(doc.full_text.contains("Hello"));
+}
+
+#[cfg(all(windows, feature = "paddle-onnx"))]
+#[tokio::test]
+#[ignore = "requires FOXGLOSS_PADDLE_MODEL_DIR, run in release mode with --nocapture"]
+async fn paddle_preload_latency() {
+    let dir = std::env::var_os("FOXGLOSS_PADDLE_MODEL_DIR").expect("provide PP-OCRv5 model files");
+    let directml = std::env::var_os("FOXGLOSS_TEST_DIRECTML").is_some();
+    let region = printed_text("arial.ttf", "Hello World 123");
+    let mut reference = None;
+    for preload in [false, true, true, false, false, true] {
+        let provider = PaddleOcrOnnx::new("paddle", &dir, directml, Some(2));
+        let start = std::time::Instant::now();
+        if preload {
+            let worker = provider.clone();
+            tokio::task::spawn_blocking(move || worker.preload())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let load = start.elapsed();
+        let mut samples = Vec::new();
+        for _ in 0..6 {
+            let start = std::time::Instant::now();
+            provider.is_available().unwrap();
+            let doc = provider
+                .recognize(&region, &OcrOptions::default(), CancellationToken::new())
+                .await
+                .unwrap();
+            samples.push(start.elapsed().as_millis());
+            assert!(doc.full_text.contains("Hello"));
+            assert_eq!(
+                reference.get_or_insert_with(|| doc.full_text.clone()),
+                &doc.full_text
+            );
+        }
+        println!(
+            "DirectML={directml} preload={preload} load={load:.1?} recognition(ms)={samples:?}"
+        );
+    }
 }
 
 #[cfg(all(windows, feature = "paddle-onnx"))]

@@ -59,6 +59,9 @@ pub enum OcrProviderConfig {
     PaddleOcrOnnx {
         model_dir: String,
         use_directml: bool,
+        /// 启动或保存此源后在后台创建检测和识别会话。
+        #[serde(default)]
+        preload: bool,
         threads: Option<usize>,
     },
     WindowsOneOcrProbe {
@@ -124,7 +127,7 @@ pub enum OcrUnavailableReason {
     MissingSecret(String),
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum OcrError {
     #[error(transparent)]
     Unavailable(#[from] OcrUnavailableReason),

@@ -31,6 +31,7 @@ impl PaddleModelStatus {
 /// 启用 `paddle-onnx` 后从 `model_dir` 加载 [PADDLE_MODEL_FILES]。
 /// 运行时需 ONNX Runtime 1.18 或更新版本，可以用 `ORT_DYLIB_PATH` 指定库文件。
 /// 启用 DirectML 时需使用带 DirectML 的 Windows 运行库。
+#[derive(Clone)]
 pub struct PaddleOcrOnnx {
     id: String,
     model_dir: PathBuf,
@@ -138,9 +139,21 @@ impl OcrProvider for PaddleOcrOnnx {
 
     fn is_available(&self) -> Result<(), OcrUnavailableReason> {
         #[cfg(feature = "paddle-onnx")]
-        return self.session().map(drop);
+        {
+            if self.engine.try_lock().is_ok_and(|cache| cache.is_some()) {
+                return Ok(());
+            }
+            self.session().map(drop)
+        }
         #[cfg(not(feature = "paddle-onnx"))]
         Err(self.unavailable())
+    }
+
+    fn preload(&self) -> Result<(), OcrError> {
+        #[cfg(feature = "paddle-onnx")]
+        return self.with_engine(&CancellationToken::new(), |_| Ok(()));
+        #[cfg(not(feature = "paddle-onnx"))]
+        Err(self.unavailable().into())
     }
 
     async fn recognize(
@@ -167,7 +180,7 @@ mod onnx {
     use image::RgbImage;
     use oar_ocr::{
         core::config::{OrtExecutionProvider, OrtSessionConfig},
-        oarocr::OAROCRBuilder,
+        oarocr::{OAROCR, OAROCRBuilder},
     };
 
     use super::*;
@@ -196,6 +209,43 @@ mod onnx {
             Ok(config)
         }
 
+        // The startup task and the first screenshot can race. Initialize under
+        // the inference lock so they share the same two ONNX sessions. An error
+        // leaves the slot empty, allowing a retry after model installation.
+        pub(super) fn with_engine<T>(
+            &self,
+            cancel: &CancellationToken,
+            run: impl FnOnce(&OAROCR) -> Result<T, OcrError>,
+        ) -> Result<T, OcrError> {
+            let mut cache = self
+                .engine
+                .lock()
+                .map_err(|_| OcrError::RecognitionFailed("PaddleOCR 实例锁已损坏".into()))?;
+            check_cancel(cancel)?;
+            let ocr = match cache.as_ref() {
+                Some(ocr) => ocr,
+                None => {
+                    let config = self.session()?;
+                    let [det, rec, dict] = PADDLE_MODEL_FILES.map(|f| self.model_dir.join(f));
+                    let model = OAROCRBuilder::new(det, rec, dict)
+                        .ort_session(config)
+                        .build()
+                        .map_err(|e| {
+                            let mut message = format!("PP-OCRv5 模型加载失败，{e}");
+                            let mut cause = std::error::Error::source(&e);
+                            while let Some(error) = cause {
+                                message.push_str(&format!("，{error}"));
+                                cause = error.source();
+                            }
+                            OcrError::RecognitionFailed(message)
+                        })?;
+                    cache.insert(model)
+                }
+            };
+            check_cancel(cancel)?;
+            run(ocr)
+        }
+
         pub(super) async fn infer(
             &self,
             region: &CaptureRegion,
@@ -203,58 +253,36 @@ mod onnx {
             cancel: CancellationToken,
         ) -> Result<OcrDocument, OcrError> {
             let start = Instant::now();
-            let config = self.session()?;
             validate_region(region)?;
-            let [det, rec, dict] = PADDLE_MODEL_FILES.map(|f| self.model_dir.join(f));
-            let engine = self.engine.clone();
+            let provider = self.clone();
             let (width, height) = (region.width, region.height);
             let pixels = region.image_rgba.clone();
             let token = cancel.clone();
             let job = tokio::task::spawn_blocking(move || {
-                let mut cache = engine
-                    .lock()
-                    .map_err(|_| OcrError::RecognitionFailed("PaddleOCR 实例锁已损坏".into()))?;
-                check_cancel(&token)?;
-                let ocr = match cache.as_ref() {
-                    Some(ocr) => ocr,
-                    None => cache.insert(
-                        OAROCRBuilder::new(det, rec, dict)
-                            .ort_session(config)
-                            .build()
-                            .map_err(|e| {
-                                let mut message = format!("PP-OCRv5 模型加载失败，{e}");
-                                let mut cause = std::error::Error::source(&e);
-                                while let Some(error) = cause {
-                                    message.push_str(&format!("，{error}"));
-                                    cause = error.source();
-                                }
-                                OcrError::RecognitionFailed(message)
-                            })?,
-                    ),
-                };
-                check_cancel(&token)?;
-                let rgb = RgbImage::from_fn(width, height, |x, y| {
-                    let i = (y as usize * width as usize + x as usize) * 4;
-                    image::Rgb([pixels[i], pixels[i + 1], pixels[i + 2]])
-                });
-                let pages = ocr
-                    .predict(&[rgb])
-                    .map_err(|e| OcrError::RecognitionFailed(e.to_string()))?;
-                let mut lines = Vec::new();
-                for item in pages.into_iter().flat_map(|p| p.text_regions) {
-                    let Some(text) = item.text else { continue };
-                    let points: [_; 4] = item.bounding_box.points.try_into().map_err(|_| {
-                        OcrError::RecognitionFailed("PP-OCRv5 未返回四点坐标".into())
-                    })?;
-                    let mut row = line(
-                        lines.len(),
-                        &text,
-                        Some(from_quad(points.map(|p| (p.x, p.y)))),
-                    );
-                    row.confidence = item.confidence;
-                    lines.push(row);
-                }
-                Ok::<_, OcrError>(lines)
+                provider.with_engine(&token, |ocr| {
+                    let rgb = RgbImage::from_fn(width, height, |x, y| {
+                        let i = (y as usize * width as usize + x as usize) * 4;
+                        image::Rgb([pixels[i], pixels[i + 1], pixels[i + 2]])
+                    });
+                    let pages = ocr
+                        .predict(&[rgb])
+                        .map_err(|e| OcrError::RecognitionFailed(e.to_string()))?;
+                    let mut lines = Vec::new();
+                    for item in pages.into_iter().flat_map(|p| p.text_regions) {
+                        let Some(text) = item.text else { continue };
+                        let points: [_; 4] = item.bounding_box.points.try_into().map_err(|_| {
+                            OcrError::RecognitionFailed("PP-OCRv5 未返回四点坐标".into())
+                        })?;
+                        let mut row = line(
+                            lines.len(),
+                            &text,
+                            Some(from_quad(points.map(|p| (p.x, p.y)))),
+                        );
+                        row.confidence = item.confidence;
+                        lines.push(row);
+                    }
+                    Ok::<_, OcrError>(lines)
+                })
             });
             let lines = tokio::select! {
                 biased;
