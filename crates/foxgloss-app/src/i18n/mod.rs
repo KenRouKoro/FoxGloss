@@ -258,6 +258,41 @@ mod tests {
     }
 
     #[test]
+    fn update_and_runtime_messages_cover_all_languages() {
+        for key in [
+            "自动检查更新",
+            "检查更新",
+            "正在检查更新…",
+            "无法检查更新，请稍后重试。",
+            "已是最新版本",
+            "自动检查已关闭",
+            "有可用更新",
+            "发现新版本 v{}",
+            "下载更新…",
+            "查看发布页…",
+            "无法打开浏览器，请访问 {}",
+            "当前 ONNX Runtime 不支持 DirectML。请取消 ORT_DYLIB_PATH 覆盖后重启，或关闭 DirectML。",
+            "Windows 发行包已包含支持 DirectML 的 ONNX Runtime。",
+        ] {
+            for lang in [
+                UiLanguage::En,
+                UiLanguage::Ja,
+                UiLanguage::Ko,
+                UiLanguage::KoKp,
+                UiLanguage::Ru,
+            ] {
+                let translated = get(lang, key);
+                assert_ne!(translated, key, "missing {key} for {lang:?}");
+                assert_eq!(
+                    translated.matches("{}").count(),
+                    key.matches("{}").count(),
+                    "{lang:?} {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn license_page_urls_and_notices_cover_all_languages() {
         assert_eq!(
             license_url(UiLanguage::ZhCn),

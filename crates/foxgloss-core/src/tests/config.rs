@@ -156,6 +156,7 @@ fn initial_config_uses_local_ocr_and_keeps_clipboard_watch_off() {
     assert_eq!(config.screenshot_mode, ScreenshotTranslateMode::TextExtract);
     assert!(!config.clipboard_watch.enabled);
     assert!(config.auto_copy_ocr_text);
+    assert!(config.auto_check_updates);
     assert!(!config.clipboard_watch.double_copy_enabled);
     assert_eq!(config.theme.appearance, ThemeAppearance::System);
     assert_eq!(config.theme.frame, ThemeFrame::Outlined);

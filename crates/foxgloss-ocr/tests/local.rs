@@ -214,6 +214,41 @@ async fn paddle_reads_printed_text_when_models_are_installed() {
 
 #[cfg(all(windows, feature = "paddle-onnx"))]
 #[tokio::test]
+#[ignore = "requires FOXGLOSS_PADDLE_MODEL_DIR and DirectML-capable hardware"]
+async fn directml_preloads_and_recognizes_text_alongside_cpu() {
+    let dir = std::env::var_os("FOXGLOSS_PADDLE_MODEL_DIR").unwrap();
+    for gpu in [false, true] {
+        let provider = PaddleOcrOnnx::new("paddle", &dir, gpu, Some(2));
+        provider.preload().unwrap();
+        let doc = provider
+            .recognize(
+                &printed_text("arial.ttf", "Hello World 123"),
+                &OcrOptions::default(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        println!("DirectML={gpu} {}", doc.full_text);
+        assert!(doc.full_text.contains("Hello"));
+    }
+}
+
+#[cfg(all(windows, feature = "paddle-onnx"))]
+#[test]
+#[ignore = "run separately with ORT_DYLIB_PATH pointing at a CPU-only runtime"]
+fn directml_reports_incompatible_custom_runtime() {
+    let dir = std::env::var_os("FOXGLOSS_PADDLE_MODEL_DIR").unwrap();
+    let provider = PaddleOcrOnnx::new("paddle", dir, true, Some(2));
+    assert!(matches!(
+        provider.preload(),
+        Err(OcrError::Unavailable(
+            OcrUnavailableReason::DirectMlUnsupported
+        ))
+    ));
+}
+
+#[cfg(all(windows, feature = "paddle-onnx"))]
+#[tokio::test]
 async fn paddle_retries_after_install_and_reuses_the_preloaded_sessions() {
     let Some(dir) = std::env::var_os("FOXGLOSS_PADDLE_MODEL_DIR").map(std::path::PathBuf::from)
     else {
@@ -304,12 +339,14 @@ async fn bundled_paddle_install_extracts_verified_assets() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
+    let old_runtime = dir.path().join("onnxruntime.dll");
+    std::fs::write(&old_runtime, b"old runtime").unwrap();
     install_paddle(dir.path(), CancellationToken::new(), |_| {})
         .await
         .unwrap();
     for file in PADDLE_MODEL_FILES {
         assert!(dir.path().join(file).is_file(), "{file}");
     }
-    assert!(dir.path().join("onnxruntime.dll").is_file());
+    assert_eq!(std::fs::read(old_runtime).unwrap(), b"old runtime");
     assert!(paddle_runtime_present(dir.path()));
 }

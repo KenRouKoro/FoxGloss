@@ -2,7 +2,7 @@ mod selector;
 mod settings;
 mod translate;
 pub(crate) use selector::selector;
-pub(crate) use settings::settings;
+pub(crate) use settings::{ABOUT_TAB, settings};
 pub(crate) use translate::{quick, screenshot};
 
 use super::{AppStore, Surface, Translation, translation::Stage};

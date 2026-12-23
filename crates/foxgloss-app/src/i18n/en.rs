@@ -1,5 +1,22 @@
 pub(super) fn get(source: &str) -> &str {
     match source {
+        "自动检查更新" => "Check for updates automatically",
+        "检查更新" => "Check for updates",
+        "正在检查更新…" => "Checking for updates…",
+        "无法检查更新，请稍后重试。" => "Couldn’t check for updates. Try again later.",
+        "已是最新版本" => "You’re up to date",
+        "自动检查已关闭" => "Automatic checks are off",
+        "有可用更新" => "Update available",
+        "发现新版本 v{}" => "Version {} is available",
+        "下载更新…" => "Download update…",
+        "查看发布页…" => "View release…",
+        "无法打开浏览器，请访问 {}" => "Couldn’t open your browser. Visit {}",
+        "当前 ONNX Runtime 不支持 DirectML。请取消 ORT_DYLIB_PATH 覆盖后重启，或关闭 DirectML。" => {
+            "This ONNX Runtime lacks DirectML support. Unset ORT_DYLIB_PATH and restart FoxGloss, or turn off DirectML."
+        }
+        "Windows 发行包已包含支持 DirectML 的 ONNX Runtime。" => {
+            "Windows packages include ONNX Runtime with DirectML support."
+        }
         "跟随系统" => "Follow system",
         "界面语言" => "Interface language",
         "切换到明亮模式" => "Switch to light mode",
@@ -176,9 +193,6 @@ pub(super) fn get(source: &str) -> &str {
             "Models are ready. ONNX Runtime is missing."
         }
         "缺少文件  {}" => "Missing files  {}",
-        "需要 ONNX Runtime 1.18 或更高版本。可用 ORT_DYLIB_PATH 指定运行库。" => {
-            "Requires ONNX Runtime 1.18 or later. Set ORT_DYLIB_PATH to specify the runtime library."
-        }
         "方法" => "Method",
         "请求头（键值对数组，密钥用 {{api_key}}）" => {
             "Headers (key-value pairs, use {{api_key}} for the key)"

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use foxgloss_app::{
     mount,
-    services::{Engines, Recognizer, Services},
+    services::{Engines, Recognizer, ReleaseSource, Services},
 };
 use foxgloss_capture::*;
 use foxgloss_core::{
@@ -32,6 +32,9 @@ use tempfile::TempDir;
 type Test = Result<(), String>;
 #[derive(Default)]
 struct Device {
+    update_checks: AtomicUsize,
+    next_releases: Mutex<Option<Result<Vec<u8>, String>>>,
+    pause_updates: Mutex<Option<Arc<tokio::sync::Notify>>>,
     secrets: Arc<MemorySecretStore>,
     clipboard: Mutex<String>,
     copy: Mutex<Option<ClipboardEvent>>,
@@ -46,6 +49,19 @@ struct Device {
     pause_thinking: Mutex<Option<Arc<tokio::sync::Notify>>>,
     probe_failure: Mutex<Option<LlmError>>,
     keys: Mutex<KeybindingsConfig>,
+}
+
+#[async_trait]
+impl ReleaseSource for Device {
+    async fn releases(&self) -> Result<Vec<u8>, String> {
+        let pause = self.pause_updates.lock().unwrap().take();
+        let result = self.next_releases.lock().unwrap().take();
+        self.update_checks.fetch_add(1, Ordering::Release);
+        if let Some(pause) = pause {
+            pause.notified().await;
+        }
+        result.unwrap_or_else(|| Ok(b"[]".to_vec()))
+    }
 }
 
 #[async_trait]
@@ -285,6 +301,7 @@ impl Session {
             let fake = service.clone();
             let services = Services {
                 desktop: service.clone(),
+                releases: service.clone(),
                 secrets: service.secrets.clone(),
                 hotkeys: Box::new(Keys(rx.lock().unwrap().take().unwrap(), service.clone())),
                 engines: Box::new(move |_, _| {
@@ -1111,6 +1128,171 @@ fn changing_model_while_fetching_discards_the_result() -> Test {
     Ok(())
 }
 
+fn new_release() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!([{
+        "tag_name": "v99.1.0", "draft": false, "prerelease": false,
+        "assets": [
+            {"name":"FoxGloss-99.1.0-windows-x64.zip"},
+            {"name":"FoxGloss-99.1.0-windows-x64-offline.zip"}
+        ]
+    }]))
+    .unwrap()
+}
+
+#[test]
+fn updates_respect_saved_opt_out_and_manual_checks_across_pages() -> Test {
+    let mut config = english_config();
+    config.auto_check_updates = false;
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-4")?;
+    app.press("id:tab-4")?;
+    app.wait_for("Automatic checks are off")?;
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 0);
+    let pause = Arc::new(tokio::sync::Notify::new());
+    *s.device.pause_updates.lock().unwrap() = Some(pause.clone());
+    *s.device.next_releases.lock().unwrap() = Some(Ok(new_release()));
+    app.press("id:check-updates")?;
+    app.wait_for("Checking for updates…")?;
+    assert!(!app.screen().enabled("id:check-updates")?);
+    app.press("id:tab-0")?;
+    pause.notify_one();
+    app.wait_for("id:available-update")?;
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 1);
+    app.press("id:available-update")?;
+    app.wait_for("Version 99.1.0 is available")?;
+    assert_visible(app, "id:download-update")?;
+    assert_visible(app, "id:open-release")?;
+    assert_english(app);
+    app.press("id:tab-0")?;
+    tray_event(app, menu(app.screen(), "Version 99.1.0 is available").id);
+    app.wait_for("id:open-release")?;
+    *s.device.next_releases.lock().unwrap() = Some(Err("network unavailable".into()));
+    app.press("id:check-updates")?;
+    app.wait_for("Couldn’t check for updates. Try again later.")?;
+    assert!(app.screen().enabled("id:check-updates")?);
+    app.press("id:check-updates")?;
+    app.wait_for("You’re up to date")?;
+    assert!(!app.shows("id:open-release"));
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 3);
+    app.press("id:auto-check-updates")?;
+    app.wait_until("automatic check", Duration::from_secs(3), |_| {
+        s.device.update_checks.load(Ordering::Acquire) == 4
+    })?;
+    assert!(s.config().auto_check_updates);
+    s.app.press("id:auto-check-updates")?;
+    assert!(!s.config().auto_check_updates);
+    Ok(())
+}
+
+#[test]
+fn updates_cancel_background_work_and_ignore_outdated_results() -> Test {
+    let mut s = Session::start(chinese_config(), OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-4")?;
+    app.press("id:tab-4")?;
+    app.wait_for("已是最新版本")?;
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 1);
+    app.press("id:auto-check-updates")?;
+    let pause = Arc::new(tokio::sync::Notify::new());
+    *s.device.pause_updates.lock().unwrap() = Some(pause.clone());
+    *s.device.next_releases.lock().unwrap() = Some(Ok(new_release()));
+    app.press("id:auto-check-updates")?;
+    app.wait_for("正在检查更新…")?;
+    app.wait_until("background check", Duration::from_secs(3), |_| {
+        s.device.update_checks.load(Ordering::Acquire) == 2
+    })?;
+    app.press("id:auto-check-updates")?;
+    app.wait_for("自动检查已关闭")?;
+    app.press("id:check-updates")?;
+    app.wait_for("已是最新版本")?;
+    pause.notify_one();
+    app.wait(Duration::from_millis(40))?;
+    assert!(!app.shows("id:open-release"));
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 3);
+    assert!(!s.config().auto_check_updates);
+    Ok(())
+}
+
+#[test]
+fn updates_repeat_only_while_enabled() -> Test {
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut s = Session::launch(chinese_config(), OpenSettings, Os::Windows, clock.clone())?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-4")?;
+    app.press("id:tab-4")?;
+    app.wait_for("已是最新版本")?;
+    let advance_day = |app: &mut Headless| -> Test {
+        clock.advance_to(clock.now() + Duration::from_secs(24 * 60 * 60));
+        app.run_for(Duration::ZERO)
+    };
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 1);
+    advance_day(app)?;
+    app.wait_until("daily update check", Duration::from_secs(3), |_| {
+        s.device.update_checks.load(Ordering::Acquire) == 2
+    })?;
+    app.press("id:auto-check-updates")?;
+    advance_day(app)?;
+    app.wait(Duration::from_millis(40))?;
+    assert_eq!(s.device.update_checks.load(Ordering::Acquire), 2);
+    app.press("id:auto-check-updates")?;
+    app.wait_until("check when enabled", Duration::from_secs(3), |_| {
+        s.device.update_checks.load(Ordering::Acquire) == 3
+    })?;
+    app.wait_for("已是最新版本")?;
+    advance_day(app)?;
+    app.wait_until("one new check", Duration::from_secs(3), |_| {
+        s.device.update_checks.load(Ordering::Acquire) == 4
+    })?;
+    Ok(())
+}
+
+#[test]
+fn updates_fit_small_settings_in_every_language() -> Test {
+    for language in [
+        UiLanguage::ZhCn,
+        UiLanguage::En,
+        UiLanguage::Ja,
+        UiLanguage::Ko,
+        UiLanguage::KoKp,
+        UiLanguage::Ru,
+    ] {
+        let mut config = english_config();
+        config.ui_language = language;
+        config.auto_check_updates = false;
+        let mut s = Session::start(config, OpenSettings)?;
+        *s.device.next_releases.lock().unwrap() = Some(Ok(new_release()));
+        let app = &mut s.app;
+        app.wait_for("id:tab-4")?;
+        app.set_viewport(size(px(680.), px(480.)))?;
+        app.press("id:tab-4")?;
+        app.press("id:check-updates")?;
+        app.wait_for("id:download-update")?;
+        for id in [
+            "license-page-url",
+            "auto-check-updates",
+            "check-updates",
+            "update-status",
+            "download-update",
+            "open-release",
+        ] {
+            let (left, right) = horizontal_bounds(app, &format!("id:{id}"))?;
+            assert!(
+                left >= 0. && right < 680.,
+                "{language:?} {id} {left} {right}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn send_recorded_shortcut(app: &mut Headless, keys: &str) -> Test {
+    // Recording changes the label immediately, then focuses the capture
+    // area on the next animation frame. Pump the focus event before typing.
+    app.wait(Duration::from_millis(40))?;
+    app.press_key(keys)
+}
+
 #[test]
 fn keyboard_navigation_and_hotkey_registration() -> Test {
     // NSH 0.9 的无头驱动只在 Linux 桌面模拟原始按键和焦点移动。
@@ -1131,11 +1313,11 @@ fn keyboard_navigation_and_hotkey_registration() -> Test {
     app.wait_for("全局快捷键")?;
     let record = "id:record-SelectionCopyTranslate";
     app.press(record)?;
-    app.press_key("alt+w")?;
+    send_recorded_shortcut(app, "alt+w")?;
     app.wait_for("Alt+W 已重复绑定")?;
     assert_eq!(app.screen().count("Alt+W 已重复绑定")?, 2);
     app.press(record)?;
-    app.press_key("alt+x")?;
+    send_recorded_shortcut(app, "alt+x")?;
     app.wait_for("Alt+X 已被其他程序占用")?;
     let destructive = foxui_nsh::Frame::Outlined
         .tokens()
@@ -1149,7 +1331,7 @@ fn keyboard_navigation_and_hotkey_registration() -> Test {
         nsh_core::Color::from(destructive)
     );
     app.press(record)?;
-    app.press_key("ctrl+shift+r")?;
+    send_recorded_shortcut(app, "ctrl+shift+r")?;
     app.wait_for("Ctrl+Shift+R")?;
     assert_eq!(
         s.device.keys.lock().unwrap().bindings[&SelectionCopyTranslate]
@@ -1683,7 +1865,7 @@ fn english_shortcuts_and_tray_follow_the_selected_language() -> Test {
     }
     app.press("label:Record Selection translation")?;
     app.wait_for("Press a shortcut")?;
-    app.press_key("alt+w")?;
+    send_recorded_shortcut(app, "alt+w")?;
     app.wait_for("Alt+W is already assigned.")?;
     assert_english(app);
     app.press("label:Interface language")?;

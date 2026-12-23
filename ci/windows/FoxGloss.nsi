@@ -12,7 +12,7 @@ SetCompressor /SOLID lzma
 Name "FoxGloss"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\FoxGloss"
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${NUMERIC}.0"
 VIAddVersionKey "ProductName" "FoxGloss"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "FoxGloss Setup"
@@ -68,8 +68,11 @@ Function .onInit
   ReadRegStr $0 HKCU "${ARP}" "InstallLocation"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
-    ReadRegStr $0 HKCU "${ARP}" "DisplayVersion"
-    ${VersionCompare} "$0" "${VERSION}" $1
+    ReadRegStr $0 HKCU "${ARP}" "NumericVersion"
+    ${If} $0 == ""
+      ReadRegStr $0 HKCU "${ARP}" "DisplayVersion"
+    ${EndIf}
+    ${VersionCompare} "$0" "${NUMERIC}" $1
     ${If} $1 = 1
       !insertmacro StopSetup "$(NewerVersion)"
     ${EndIf}
@@ -91,16 +94,11 @@ Section
   !insertmacro CheckInUse
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD}\*"
-  !ifndef OFFLINE
-    ReadRegDWORD $0 HKCU "${ARP}" "Offline"
-    ${If} $0 = 1
-      Delete "$INSTDIR\licenses\ThirdPartyNotices.txt"
-    ${EndIf}
-  !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\FoxGloss.lnk" "$INSTDIR\FoxGloss.exe"
   WriteRegStr HKCU "${ARP}" "DisplayName" "FoxGloss"
   WriteRegStr HKCU "${ARP}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${ARP}" "NumericVersion" "${NUMERIC}"
   WriteRegStr HKCU "${ARP}" "Publisher" "FoxDenLab"
   WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\FoxGloss.exe"

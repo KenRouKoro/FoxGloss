@@ -1,9 +1,10 @@
 #Requires -Version 7.0
-# Run in a clean Windows test account. Installs and removes both packages without starting the app.
+# Use -VerifyOnly to check files locally. Installation tests require a clean Windows account.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Manifest,
-    [string]$UpgradeManifest
+    [string]$UpgradeManifest,
+    [switch]$VerifyOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'Programs\FoxGloss'
@@ -25,7 +26,7 @@ function Confirm-CleanAccount {
     }
     if ($null -ne (Get-LoginCommand)) { throw 'Existing FoxGloss login command' }
 }
-function Get-Packages([string]$Path) {
+function Get-Packages([string]$Path, [switch]$Previous) {
     $path = (Resolve-Path -LiteralPath $Path).Path
     $base = $path -replace '-SHA256SUMS\.txt$', ''
     $files = @("$base.zip", "$base.msi", "$base-setup.exe")
@@ -46,6 +47,20 @@ function Get-Packages([string]$Path) {
         }
     } finally { $archive.Dispose() }
     if (!$hashes['FoxGloss.exe'] -or !$hashes['LICENSE']) { throw 'Incomplete portable ZIP' }
+    # RC1 did not yet ship a DirectML runtime. It remains a valid upgrade source.
+    if (!$Previous) {
+        $runtime = @{
+            'onnxruntime.dll' = 'e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40'
+            'onnxruntime_providers_shared.dll' = '265c8daf29637cb259cac8be9f08f2cd45f3883f0f0e4949cbfddd5b4cbec3b6'
+            'DirectML.dll' = '9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1'
+        }
+        foreach ($file in $runtime.Keys) {
+            if ($hashes[$file] -ne $runtime[$file]) { throw "Incorrect OCR runtime file $file" }
+        }
+        foreach ($file in 'ThirdPartyNotices.txt','DirectML-LICENSE.txt','DirectML-ThirdPartyNotices.txt') {
+            if (!$hashes["licenses\$file"]) { throw "Missing $file" }
+        }
+    }
     Write-Host "Verified package checksums and $($hashes.Count) payload files for $(Split-Path $base -Leaf)"
     @{ Msi = $files[1]; Nsis = $files[2]; Hashes = $hashes }
 }
@@ -66,7 +81,7 @@ function Confirm-Installation($Package, [string]$Kind) {
         }
     }
     if ((Test-Path -LiteralPath "$root\licenses\ThirdPartyNotices.txt") -ne $Package.Hashes.ContainsKey('licenses\ThirdPartyNotices.txt')) {
-        throw 'Incorrect offline notices'
+        throw 'Incorrect ONNX Runtime notices'
     }
     Write-Host "$Kind installed the same files as the portable ZIP"
 }
@@ -78,9 +93,10 @@ function Remove-Installation($Package, [string]$Kind) {
     }
 }
 
-Confirm-CleanAccount
-$packages = @(Get-Packages $Manifest)
+$packages = @(Get-Packages $Manifest -Previous:([bool]$UpgradeManifest))
 if ($UpgradeManifest) { $packages += Get-Packages $UpgradeManifest }
+if ($VerifyOnly) { return }
+Confirm-CleanAccount
 if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out-Null }
 foreach ($kind in 'Msi','Nsis') {
     $installed = $null

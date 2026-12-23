@@ -39,15 +39,12 @@ $previousBundle = $env:FOXGLOSS_PADDLE_BUNDLE
 $work = (New-Item -ItemType Directory -Path (Join-Path $cache ([IO.Path]::GetRandomFileName()))).FullName
 Push-Location $root
 try {
-    if ($BundleOcr) {
-        & "$PSScriptRoot/New-OcrBundle.ps1" -Destination "$root/target/foxgloss-ocr"
-        $env:FOXGLOSS_PADDLE_BUNDLE = "$root/target/foxgloss-ocr/paddle-bundle.zip"
-    }
+    $ocr = "$root/target/foxgloss-ocr"
+    & "$PSScriptRoot/New-OcrBundle.ps1" -Destination $ocr -RuntimeOnly:(!$BundleOcr)
+    if ($BundleOcr) { $env:FOXGLOSS_PADDLE_BUNDLE = "$ocr/paddle-bundle.zip" }
     $offline = !!$env:FOXGLOSS_PADDLE_BUNDLE
     if ($offline) {
         $env:FOXGLOSS_PADDLE_BUNDLE = (Resolve-Path -LiteralPath $env:FOXGLOSS_PADDLE_BUNDLE).Path
-        $notices = Join-Path (Split-Path $env:FOXGLOSS_PADDLE_BUNDLE) 'ThirdPartyNotices.txt'
-        if (!(Test-Path -LiteralPath $notices)) { throw "Missing ONNX Runtime notices at $notices" }
     }
 
     # Use Cargo's artifacts from this build, including its exact multi-size icon.
@@ -64,9 +61,12 @@ try {
     if ($LASTEXITCODE -or !$exe -or !$icon) { throw "Could not build the Windows application and icon" }
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
     $version = $info.ProductVersion
-    if ($version -notmatch '^\d+\.\d+\.\d+$' -or $info.FileMajorPart -gt 255 -or $info.FileMinorPart -gt 255) {
+    $numeric = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+    if ($version -notmatch ('^' + [regex]::Escape($numeric) + '(-(alpha|beta|rc)\.[1-9]\d*)?$') -or
+        $info.FileMajorPart -gt 255 -or $info.FileMinorPart -gt 255) {
         throw "Invalid Windows Installer version: $version"
     }
+    if ((Get-Content -Raw nsh.json | ConvertFrom-Json).version -ne $version) { throw 'nsh.json version differs from Cargo' }
     $name = "FoxGloss-$version-windows-x64"
     if ($offline) { $name += '-offline' }
 
@@ -78,7 +78,12 @@ try {
     Copy-Item -LiteralPath '../FoxUI-nsh/LICENSE','../FoxUI-nsh/licenses/GPL-3.0.txt' -Destination $ui
     Copy-Item -Path '../FoxUI-nsh/fonts/*-LICENSE.txt' -Destination $ui
     Copy-Item -LiteralPath '../FoxUI-nsh/icons/LICENSE' -Destination "$ui/GoogleMaterialIconsOutlined-LICENSE.txt"
-    if ($offline) { Copy-Item -LiteralPath $notices -Destination "$stage/licenses" }
+    foreach ($file in 'onnxruntime.dll','onnxruntime_providers_shared.dll','DirectML.dll') {
+        Copy-Item -LiteralPath "$ocr/runtime/$file" -Destination $stage
+    }
+    foreach ($file in 'ThirdPartyNotices.txt','DirectML-LICENSE.txt','DirectML-ThirdPartyNotices.txt') {
+        Copy-Item -LiteralPath "$ocr/runtime/$file" -Destination "$stage/licenses"
+    }
     Write-LicenseRtf "$stage/LICENSE" "$work/license.rtf"
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, "$work/$name.zip")
 
@@ -87,8 +92,7 @@ try {
     Expand-InstallerTool 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' `
         'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8' "$work/nsis"
 
-    $defines = @("-dVersion=$version", "-dPayload=$stage", "-dIcon=$icon", "-dLicenseRtf=$work/license.rtf")
-    if ($offline) { $defines += '-dOffline=1' }
+    $defines = @("-dVersion=$numeric", "-dPayload=$stage", "-dIcon=$icon", "-dLicenseRtf=$work/license.rtf")
     & "$work/wix/candle.exe" -nologo -arch x64 -wx @defines -out "$work/FoxGloss.wixobj" "$PSScriptRoot/windows/FoxGloss.wxs"
     if ($LASTEXITCODE) { throw "WiX compilation failed" }
     # Same-version rebuilds replace one another (ICE61). This is per-user only (ICE91).
@@ -101,7 +105,7 @@ try {
     $files | ForEach-Object {
         'Delete "$INSTDIR\' + [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('$','$$') + '"'
     } | Set-Content -LiteralPath "$work/delete.nsh" -Encoding utf8BOM
-    $defines = @("/DVERSION=$version", "/DPAYLOAD=$stage", "/DICON=$icon", "/DLICENSE_RTF=$work\license.rtf",
+    $defines = @("/DVERSION=$version", "/DNUMERIC=$numeric", "/DPAYLOAD=$stage", "/DICON=$icon", "/DLICENSE_RTF=$work\license.rtf",
                  "/DOUTPUT=$work\$name-setup.exe", "/DDELETE_FILES=$work\delete.nsh", "/DSIZE_KIB=$size")
     if ($offline) { $defines += '/DOFFLINE=1' }
     & "$work/nsis/nsis-3.13/makensis.exe" /INPUTCHARSET UTF8 /V2 /WX @defines "$PSScriptRoot/windows/FoxGloss.nsi"

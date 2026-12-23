@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       bundle_ocr:
-        description: Embed PP-OCRv5 Mobile and ONNX Runtime
+        description: Embed PP-OCRv5 Mobile models for offline installation
         type: boolean
         default: false
 
@@ -66,12 +66,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Prepare verified OCR assets
-        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ocr
+        if: matrix.task == 'tests' && github.event_name == 'workflow_dispatch' && inputs.bundle_ocr
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'foxgloss-ocr'
           ./ci/New-OcrBundle.ps1 -Destination $dir
           "FOXGLOSS_PADDLE_BUNDLE=$dir/paddle-bundle.zip" >> $env:GITHUB_ENV
           "FOXGLOSS_PADDLE_MODEL_DIR=$dir/models" >> $env:GITHUB_ENV
+          "ORT_DYLIB_PATH=$dir/runtime/onnxruntime.dll" >> $env:GITHUB_ENV
 
       # A fresh runner can report clipboard sequence 0 before its first update.
       # Only touch the disposable VM's clipboard, never a self-hosted desktop.
@@ -92,7 +93,9 @@ jobs:
 
       - name: Build Windows packages
         if: matrix.task == 'packages'
-        run: ./ci/New-WindowsPackages.ps1
+        env:
+          BUNDLE_OCR: ${{ inputs.bundle_ocr || false }}
+        run: ./ci/New-WindowsPackages.ps1 -BundleOcr:($env:BUNDLE_OCR -eq 'true')
 
       - name: Verify checksums, installation and removal
         if: matrix.task == 'packages'

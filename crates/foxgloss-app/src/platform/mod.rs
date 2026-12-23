@@ -25,6 +25,7 @@ pub(crate) fn startup() -> Result<(AppConfig, Services), String> {
             hotkeys: Box::new(WindowsHotkeys::new().map_err(|e| e.localized(language))?),
             secrets: Arc::new(foxgloss_core::secrets::KeyringSecretStore),
             engines: Box::new(Engines::new),
+            releases: Arc::new(crate::updates::GitHub),
             config_path: path,
             runtime,
         },
@@ -255,6 +256,13 @@ pub(crate) fn listen(app: AppStore) -> Result<(), String> {
                 item = item.checked(watching.get());
             }
             menu.push(item);
+        }
+        if let Some(update) = app.updates.available.get() {
+            menu.push(MenuItem::separator());
+            menu.push(
+                MenuItem::new(app.message("发现新版本 v{}", &[&update.version]))
+                    .on_select(move || app.show_updates()),
+            );
         }
         menu.push(MenuItem::separator());
         menu.push(MenuItem::new(app.text("退出")).on_select(desktop::quit));

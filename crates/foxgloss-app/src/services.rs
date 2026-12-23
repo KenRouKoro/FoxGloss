@@ -58,11 +58,18 @@ impl Engines {
 
 pub type EngineFactory = Box<dyn Fn(&AppConfig, Arc<dyn SecretStore>) -> Result<Engines, OcrError>>;
 
+#[async_trait]
+pub trait ReleaseSource: Send + Sync {
+    /// Public GitHub release metadata. Never send credentials or app content.
+    async fn releases(&self) -> Result<Vec<u8>, String>;
+}
+
 pub struct Services {
     pub desktop: Arc<dyn Desktop>,
     pub hotkeys: Box<dyn HotkeyBackend>,
     pub secrets: Arc<dyn SecretStore>,
     pub engines: EngineFactory,
+    pub releases: Arc<dyn ReleaseSource>,
     pub config_path: PathBuf,
     pub runtime: tokio::runtime::Runtime,
 }

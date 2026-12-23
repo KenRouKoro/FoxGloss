@@ -1,4 +1,4 @@
-//! PP-OCRv5 Mobile 安装。发行包内嵌资源，普通开发构建从固定版本的发布页获取。
+//! PP-OCRv5 Mobile 安装。Windows 发行包自带运行库，离线版另内嵌模型。
 use std::{
     env, fs,
     io::{Cursor, Read, Write},
@@ -21,7 +21,7 @@ const BUNDLE: Option<&[u8]> = None;
 pub const PADDLE_BUNDLED: bool = BUNDLE.is_some();
 
 const MODEL_ROOT: &str = "https://github.com/GreatV/oar-ocr/releases/download/v0.3.0";
-const ORT_URL: &str = "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip";
+const ORT_URL: &str = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg";
 const DLL: &str = "onnxruntime.dll";
 
 /// Progress is structured so the UI can format it in its current language.
@@ -72,10 +72,17 @@ struct Asset {
     sha256: &'static str,
 }
 
+// A bare development build can install the same ORT from NuGet. Use a
+// versioned name so RC1's CPU-only DLL is never overwritten or loaded first.
 const RUNTIME: Asset = Asset {
-    name: DLL,
-    size: 14186016,
-    sha256: "dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea",
+    name: "onnxruntime-directml-1.24.4.dll",
+    size: 17_328_152,
+    sha256: "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40",
+};
+const ORT_PACKAGE: Asset = Asset {
+    name: "Microsoft.ML.OnnxRuntime.DirectML",
+    size: 12_458_649,
+    sha256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681",
 };
 const ASSETS: [Asset; 4] = [
     Asset {
@@ -132,7 +139,7 @@ fn external_runtime() -> Option<PathBuf> {
 
 pub fn paddle_runtime_present(dir: &Path) -> bool {
     external_runtime()
-        .unwrap_or_else(|| dir.join(DLL))
+        .unwrap_or_else(|| dir.join(RUNTIME.name))
         .is_file()
 }
 
@@ -146,9 +153,9 @@ pub(crate) fn init_runtime(dir: &Path) -> Result<(), PaddleInstallError> {
     }
     let path = if let Some(custom) = external_runtime() {
         custom
-    } else if cfg!(all(windows, target_arch = "x86_64")) && dir.join(DLL).is_file() {
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
         // 模型目录可以由用户配置，只允许加载与内置版本完全一致的 DLL。
-        let lib = fs::canonicalize(dir.join(DLL))?;
+        let lib = fs::canonicalize(dir.join(RUNTIME.name))?;
         RUNTIME.verify_file(&lib)?;
         lib
     } else {
@@ -175,11 +182,15 @@ async fn fetch(
     asset: &Asset,
     report: &impl Fn(PaddleInstallProgress),
 ) -> Result<Vec<u8>, PaddleInstallError> {
-    if let Some(bundle) = BUNDLE {
+    let (url, limit) = if asset.name == RUNTIME.name {
+        // A damaged or partially copied offline distribution must not turn
+        // an offline installation into a network request.
+        if PADDLE_BUNDLED {
+            return Err(PaddleInstallError::Runtime(DLL.into()));
+        }
+        (ORT_URL.to_owned(), ORT_PACKAGE.size)
+    } else if let Some(bundle) = BUNDLE {
         return extract(bundle, asset.name, asset.size);
-    }
-    let (url, limit) = if asset.name == DLL {
-        (ORT_URL.to_owned(), 78_127_794)
     } else {
         (format!("{MODEL_ROOT}/{}", asset.name), asset.size)
     };
@@ -212,16 +223,11 @@ async fn fetch(
             });
         }
     }
-    if asset.name == DLL {
-        Asset {
-            name: "ONNX Runtime",
-            size: limit,
-            sha256: "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd",
-        }
-        .verify(&bytes)?;
+    if asset.name == RUNTIME.name {
+        ORT_PACKAGE.verify(&bytes)?;
         extract(
             &bytes,
-            "onnxruntime-win-x64-1.23.2/lib/onnxruntime.dll",
+            "runtimes/win-x64/native/onnxruntime.dll",
             asset.size,
         )
     } else {
@@ -247,18 +253,20 @@ pub async fn install_paddle(
     let dir = PaddleOcrOnnx::resolve_model_dir(dir);
     fs::create_dir_all(&dir).map_err(|e| PaddleInstallError::CreateDirectory(dir.clone(), e))?;
     let mut staged = Vec::new();
-    for (index, asset) in ASSETS.iter().enumerate() {
+    let assets = if external_runtime().is_some() {
+        &ASSETS[..PADDLE_MODEL_FILES.len()]
+    } else {
+        &ASSETS[..]
+    };
+    for (index, asset) in assets.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(PaddleInstallError::Cancelled);
-        }
-        if asset.name == DLL && external_runtime().is_some() {
-            continue;
         }
         let path = dir.join(asset.name);
         report(PaddleInstallProgress::Verifying {
             name: asset.name,
             index: index + 1,
-            total: ASSETS.len(),
+            total: assets.len(),
         });
         if path.try_exists()? {
             asset

@@ -196,6 +196,10 @@ mod onnx {
                 config = config.with_intra_threads(threads);
             }
             if self.use_directml {
+                use ort::ep::ExecutionProvider;
+                if matches!(ort::ep::DirectML::is_available(), Ok(false)) {
+                    return Err(OcrUnavailableReason::DirectMlUnsupported);
+                }
                 config = config
                     .with_execution_providers(vec![OrtExecutionProvider::DirectML {
                         device_id: Some(0),

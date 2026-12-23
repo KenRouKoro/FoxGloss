@@ -123,6 +123,10 @@ pub enum OcrUnavailableReason {
     MissingModel(String),
     #[error("缺少 OCR 运行库 {0}")]
     MissingRuntime(String),
+    #[error(
+        "当前 ONNX Runtime 不支持 DirectML。请取消 ORT_DYLIB_PATH 覆盖后重启，或关闭 DirectML。"
+    )]
+    DirectMlUnsupported,
     #[error("未找到密钥引用 {0}")]
     MissingSecret(String),
 }

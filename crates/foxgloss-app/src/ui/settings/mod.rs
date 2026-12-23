@@ -18,6 +18,7 @@ const TABS: [(&str, Icon); 5] = [
     ("OCR 引擎", Icon::Image),
     ("关于与许可", Icon::InformationCircle),
 ];
+pub(crate) const ABOUT_TAB: usize = TABS.len() - 1;
 
 const COLLAPSED_WIDTH: f32 = 48.;
 const TAB_HEIGHT: f32 = 40.;
@@ -135,6 +136,22 @@ fn navigation(
             ),
         )
         .child(fox::spacer())
+        .child(when(
+            move || {
+                !collapsed.get()
+                    && tab.get() != ABOUT_TAB
+                    && app.updates.available.with(Option::is_some)
+            },
+            move || {
+                view().mx_3().child(
+                    fox::btn(app.text_fn("有可用更新"), move || {
+                        status.set(Status::Idle);
+                        app.show_updates();
+                    })
+                    .test_id("available-update"),
+                )
+            },
+        ))
         .child(
             fox::surface_motion(fox::kicker(concat!("v", env!("CARGO_PKG_VERSION"))).m_3())
                 .opacity(move || if collapsed.get() { 0_f32 } else { 1. }),
@@ -142,10 +159,11 @@ fn navigation(
 }
 
 pub(crate) fn settings(app: AppStore) -> View {
-    let tab = signal(0usize);
+    let tab = app.settings_tab;
     let collapsed = signal(false);
     let editor = Editor::new(app);
     cleanup(move || {
+        tab.try_set(0);
         app.recording.try_set(None);
         app.notice.try_set(String::new());
     });
@@ -261,6 +279,77 @@ pub(crate) fn settings(app: AppStore) -> View {
         )
 }
 
+fn update_panel(app: AppStore) -> View {
+    use crate::updates::Status;
+    let updates = app.updates;
+    let checking = move || updates.status.get() == Status::Checking;
+    let available = move || updates.available.with(Option::is_some);
+    let status = move || match updates.status.get() {
+        Status::Checking => app.text("正在检查更新…"),
+        Status::Failed => app.text("无法检查更新，请稍后重试。"),
+        _ if available() => updates
+            .available
+            .with(|update| app.message("发现新版本 v{}", &[&update.as_ref().unwrap().version])),
+        Status::Checked => app.text("已是最新版本"),
+        Status::Idle => app.text("自动检查已关闭"),
+    };
+    fox::inset_group()
+        .gap_2()
+        .child(
+            fox::toggle(
+                app.text_fn("自动检查更新"),
+                move || app.config.with(|c| c.auto_check_updates),
+                move || {
+                    let result = app.change(|c| c.auto_check_updates = !c.auto_check_updates);
+                    app.notice.set(result.err().unwrap_or_default());
+                },
+            )
+            .test_id("auto-check-updates"),
+        )
+        .child(
+            fox::space()
+                .size(fox::SpaceSize::Small)
+                .child(
+                    fox::btn(app.text_fn("检查更新"), move || {
+                        app.notice.set(String::new());
+                        app.check_updates(false);
+                    })
+                    .test_id("check-updates")
+                    .disabled(checking),
+                )
+                .child(note(status).test_id("update-status").text_color(move || {
+                    match updates.status.get() {
+                        Status::Failed => theme().destructive,
+                        Status::Checked if available() => role("success"),
+                        _ => theme().muted_foreground,
+                    }
+                })),
+        )
+        .child(when(available, move || {
+            fox::space()
+                .size(fox::SpaceSize::Small)
+                .child(when(
+                    move || {
+                        updates
+                            .available
+                            .with(|u| u.as_ref().is_some_and(|u| u.download.is_some()))
+                    },
+                    move || {
+                        fox::primary(Icon::Download, app.text_fn("下载更新…"), move || {
+                            app.open_update(true)
+                        })
+                        .test_id("download-update")
+                    },
+                ))
+                .child(
+                    fox::btn(app.text_fn("查看发布页…"), move || {
+                        app.open_update(false)
+                    })
+                    .test_id("open-release"),
+                )
+        }))
+}
+
 fn about(app: AppStore) -> fox::Flex {
     let overview = fox::flex()
         .vertical()
@@ -276,6 +365,7 @@ fn about(app: AppStore) -> fox::Flex {
                         .vertical()
                         .nowrap()
                         .flex_1()
+                        .min_w(px(0.))
                         .child(
                             fox::space()
                                 .size(fox::SpaceSize::Small)
@@ -286,28 +376,34 @@ fn about(app: AppStore) -> fox::Flex {
                         .child(fox::sub(app.text_fn(
                             "LGPL3-OC-1.0 在 LGPLv3 基础上增加了 Open Claude 条款，要求适用方披露模型信息。",
                         )))
+                        .child(fox::sub(app.text_fn("许可页面")))
                         .child(
-                            fox::space()
-                                .size(fox::SpaceSize::Small)
-                                .child(fox::sub(app.text_fn("许可页面")))
-                                .child(
-                                    fox::sub(move || crate::i18n::license_url(app.language()))
-                                        .font_family(fox::MONO),
-                                ),
+                            fox::sub(move || crate::i18n::license_url(app.language()))
+                                .test_id("license-page-url")
+                                .font_family(fox::MONO),
                         ),
                 ),
-        )
+        );
+    let dependencies = fox::flex()
+        .vertical()
+        .nowrap()
+        .size(fox::SpaceSize::Large)
         .child(
             fox::divider()
                 .title(app.text_fn("组件与依赖许可"))
                 .title_placement(fox::TitlePlacement::Left),
         )
         .child(fox::label("FoxUI-nsh  ·  LGPL-3.0-only"))
-        .child(fox::sub(app.text_fn("IBM Plex Sans SC 与 Departure Mono  ·  SIL OFL 1.1")))
+        .child(fox::sub(
+            app.text_fn("IBM Plex Sans SC 与 Departure Mono  ·  SIL OFL 1.1"),
+        ))
         .child(fox::sub("Google Material Icons Outlined  ·  Apache-2.0"))
         .child(fox::sub("PP-OCRv5 / OAR-OCR  ·  Apache-2.0"))
         .child(fox::sub("ONNX Runtime  ·  MIT"))
-        .child(fox::sub("unicode-ident  ·  (MIT OR Apache-2.0) AND Unicode-3.0"))
+        .child(fox::sub("DirectML  ·  licenses/DirectML-LICENSE.txt"))
+        .child(fox::sub(
+            "unicode-ident  ·  (MIT OR Apache-2.0) AND Unicode-3.0",
+        ))
         .child(fox::sub(app.text_fn(
             "ONNX Runtime 第三方声明随分发包附带（licenses/ThirdPartyNotices.txt）。",
         )));
@@ -317,6 +413,8 @@ fn about(app: AppStore) -> fox::Flex {
         .nowrap()
         .size(fox::SpaceSize::Large)
         .child(view().selectable(true).child(overview))
+        .child(update_panel(app))
+        .child(view().selectable(true).child(dependencies))
         .child(fox::divider().dashed());
     for (label, body) in [
         ("FoxGloss 许可全文", include_str!("../../../../../LICENSE")),

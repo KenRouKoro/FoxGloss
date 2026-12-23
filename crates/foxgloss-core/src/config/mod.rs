@@ -234,6 +234,7 @@ impl Default for OcrSettings {
 #[serde(default)]
 pub struct AppConfig {
     pub launch_at_startup: bool,
+    pub auto_check_updates: bool,
     pub ui_language: UiLanguage,
     pub theme: ThemeConfig,
     pub keybindings: KeybindingsConfig,
@@ -251,6 +252,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             launch_at_startup: false,
+            auto_check_updates: true,
             ui_language: UiLanguage::System,
             theme: ThemeConfig::default(),
             keybindings: KeybindingsConfig::default(),

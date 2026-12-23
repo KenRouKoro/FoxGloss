@@ -4,6 +4,7 @@ mod preload;
 pub mod services;
 mod translation;
 mod ui;
+mod updates;
 mod windows;
 
 use foxgloss_capture::{
@@ -85,12 +86,14 @@ pub(crate) struct AppStore {
     services: Stored<Services>,
     engines: Stored<Engines>,
     preload: preload::Preload,
+    updates: updates::Updates,
     config: Signal<AppConfig>,
     language: Memo<UiLanguage>,
     quick: Translation,
     photo: Translation,
     selector: Surface,
     settings: Surface,
+    settings_tab: Signal<usize>,
     frozen: Stored<Option<Arc<CaptureRegion>>>,
     monitors: Stored<Vec<MonitorInfo>>,
     overlay: Stored<bool>,
@@ -134,10 +137,12 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
         services: stored(services),
         engines: stored(engines),
         preload: preload::Preload::new(),
+        updates: updates::Updates::new(),
         quick: Translation::new(WindowKind::QuickTranslate),
         photo: Translation::new(WindowKind::ScreenshotTranslate),
         selector: Surface::new(WindowKind::ScreenshotSelector),
         settings: Surface::new(WindowKind::Settings),
+        settings_tab: signal(0),
         frozen: stored(None),
         monitors: stored(Vec::new()),
         overlay: stored(false),
@@ -148,6 +153,7 @@ pub fn mount(config: AppConfig, services: Services) -> Result<View, String> {
     fox::provide_localizer(move |source| app.text(source).into());
     platform::listen(app)?;
     app.preload_ocr();
+    app.watch_updates();
     cleanup(move || {
         for surface in [
             app.quick.surface,

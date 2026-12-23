@@ -32,6 +32,9 @@
           <Directory Id="INSTALLFOLDER" Name="FoxGloss" FileSource="$(var.Payload)">
             <Component Id="Application" Guid="86FB3E43-C005-4D1D-A422-7A0925FC0F09" Win64="yes">
               <File Id="FoxGlossExe" Name="FoxGloss.exe" />
+              <File Id="OrtRuntime" Name="onnxruntime.dll" />
+              <File Id="OrtProviders" Name="onnxruntime_providers_shared.dll" />
+              <File Id="DirectML" Name="DirectML.dll" />
               <File Id="License" Name="LICENSE" />
               <File Id="Readme" Name="README.md" />
               <File Id="ReadmeZh" Name="README.zh-CN.md" />
@@ -47,9 +50,9 @@
                 <File Id="Onnx" Name="ONNX-Runtime-LICENSE.txt" />
                 <File Id="Ocr" Name="PP-OCRv5-OAR-OCR-Apache-2.0.txt" />
                 <File Id="Unicode" Name="Unicode-3.0.txt" />
-                <?ifdef Offline ?>
                 <File Id="OnnxNotices" Name="ThirdPartyNotices.txt" />
-                <?endif?>
+                <File Id="DirectMlLicense" Name="DirectML-LICENSE.txt" />
+                <File Id="DirectMlNotices" Name="DirectML-ThirdPartyNotices.txt" />
                 <RegistryValue Root="HKCU" Key="Software\FoxDenLab\FoxGloss" Name="Notices"
                                Type="integer" Value="1" KeyPath="yes" />
                 <RemoveFolder Id="RemoveNotices" On="uninstall" />

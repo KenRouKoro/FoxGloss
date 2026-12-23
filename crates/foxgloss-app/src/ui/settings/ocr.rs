@@ -335,7 +335,7 @@ fn provider(editor: Editor, d: Draft) -> View {
             )
             .child(d.toggle("使用 DirectML 加速", "/provider/use_directml"))
             .child(note(d.app.text_fn(
-                "需要 ONNX Runtime 1.18 或更高版本。可用 ORT_DYLIB_PATH 指定运行库。",
+                "Windows 发行包已包含支持 DirectML 的 ONNX Runtime。",
             )))
             .child(
                 d.toggle("启动时预加载模型", "/provider/preload")

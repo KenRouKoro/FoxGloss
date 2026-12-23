@@ -4,7 +4,7 @@
 
 基于 Rust、[FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh) 与 NSH 构建的 Windows 桌面翻译工具。程序常驻系统托盘，按需打开轻量悬浮窗，支持流式 LLM 翻译、截图 OCR 以及可配置的 HTTP/WebSocket 服务商。
 
-> **版本：** `0.1.0` · **平台：** Windows 10 及以上（x64） · **Rust：** `1.100.1`（Edition 2024） · **仓库：** [KenRouKoro/FoxGloss](https://github.com/KenRouKoro/FoxGloss) · **许可证：** [LGPL3-OC-1.0](#许可证)
+> **版本：** `0.1.0-rc.2` · **平台：** Windows 10 及以上（x64） · **Rust：** `1.100.1`（Edition 2024） · **仓库：** [KenRouKoro/FoxGloss](https://github.com/KenRouKoro/FoxGloss) · **许可证：** [LGPL3-OC-1.0](#许可证)
 
 ## 功能特性
 
@@ -30,7 +30,7 @@
 
 ## Windows 安装包
 
-从成功的 [Windows 构建](https://github.com/KenRouKoro/FoxGloss/actions/workflows/windows.yml) 中任选一种 x64 包。可用 `Get-FileHash` 计算文件的 SHA-256，与同一批次的 `-SHA256SUMS.txt` 核对。
+从 [Releases](https://github.com/KenRouKoro/FoxGloss/releases) 任选一种 x64 包。可用 `Get-FileHash` 计算文件的 SHA-256，与同一批次的 `-SHA256SUMS.txt` 核对。
 
 | 文件 | 用法 |
 | --- | --- |
@@ -40,7 +40,13 @@
 
 两种安装器都只为当前用户安装，安装目录为 `%LOCALAPPDATA%\Programs\FoxGloss`，并创建开始菜单快捷方式。升级前请先从托盘退出 FoxGloss，再运行同一格式的新版安装包。切换格式前需先卸载原版本。卸载保留设置、凭据和已下载的 OCR 模型。
 
-普通版在点击**安装 PP-OCRv5** 后才下载资源。文件名带 `-offline` 的版本内嵌了模型安装包和 CPU 运行库，断网时也可使用同一个按钮安装。
+两种版本都附带支持 CPU 和 DirectML 的运行库。普通版在点击**安装 PP-OCRv5** 后才下载模型。文件名带 `-offline` 的版本内嵌模型，断网时也可安装。
+
+### 检查更新
+
+FoxGloss 默认在启动时检查一次 GitHub 公开发布列表，持续运行时每 24 小时检查一次。API 不可用时会尝试官方仓库的 Atom 订阅源。请求包含应用版本，不会发送密钥、原文、译文或截图。可在**设置 → 关于与许可 → 自动检查更新**中关闭，关闭后仍可手动点击**检查更新**。
+
+发现新版本后，托盘菜单和设置会提示。RC 版可接收更新的 RC 和正式版，正式版只接收正式版。点击**下载更新…**会在浏览器中下载同格式、同离线选项的安装包或便携包。如果未取得附件列表，可点击**查看发布页…**自行选择。请先从托盘退出 FoxGloss，再运行安装包或替换便携版文件。应用不会自动执行安装程序。
 
 ## 快速开始
 
@@ -90,7 +96,7 @@ Windows Media OCR 无需额外下载即可使用。如需启用离线 **PaddleOC
 1. 打开**设置 → OCR 引擎**。
 2. 选择 **PaddleOCR ONNX**，点击 PP-OCRv5 安装按钮。
    - 若构建时通过 `FOXGLOSS_PADDLE_BUNDLE` 内嵌了离线包，安装时会直接从内置资源解压。
-   - 否则会从固定版本发布源下载 PP-OCRv5 Mobile 模型资源（`oar-ocr` v0.3.0）与 ONNX Runtime（Windows x64 `v1.23.2`），校验文件大小和 SHA-256 后写入。
+   - 否则会从固定版本发布源下载 PP-OCRv5 Mobile 模型资源（`oar-ocr` v0.3.0），校验文件大小和 SHA-256 后写入。
 3. 模型默认存放于 `%LOCALAPPDATA%\FoxGloss\models\pp-ocrv5`（仍兼容手工放在当前工作目录 `models/pp-ocrv5` 下的文件）。也可以手动指定包含以下文件的自定义目录：
    - `pp-ocrv5_mobile_det.onnx`
    - `pp-ocrv5_mobile_rec.onnx`
@@ -98,13 +104,9 @@ Windows Media OCR 无需额外下载即可使用。如需启用离线 **PaddleOC
 
 要缩短首次识别的等待时间，可在 PaddleOCR 配置中打开**启动时预加载模型**并保存。应用启动或 OCR 设置生效后，会在后台为已启用的来源加载检测和识别模型，开关下方显示进度和结果。预加载默认关闭，开启会提前占用内存或显存。关闭并保存后，当前会话将释放，下次识别时再加载。两种模式都会复用已加载的会话。
 
-**使用 DirectML 加速**需要支持 DirectML 的 ONNX Runtime 及其依赖。内置安装器提供 CPU 运行库。请在启动前用 `ORT_DYLIB_PATH` 指定兼容的 DLL，更换运行库后需重启应用。
+**使用 DirectML 加速**需要兼容 DirectX 12 的设备和驱动。普通版和离线版都在程序目录附带支持 DirectML 的 ONNX Runtime 1.24.4 和 DirectML 1.15.4。从 RC1 升级时会复用已有模型，原目录中的旧 CPU 运行库会保留。请完整保留发行包内的文件。
 
-ONNX Runtime 查找顺序：
-
-1. 通过 `ORT_DYLIB_PATH` 指定的路径，或程序同目录下的运行库。
-2. Windows x64 下模型目录中的 `onnxruntime.dll`（会校验固定大小与 SHA-256）。
-3. 系统默认动态库搜索路径中的 `onnxruntime.dll`。
+`ORT_DYLIB_PATH` 优先于程序自带的运行库。若其指向仅支持 CPU 的版本，请取消该环境变量并重启 FoxGloss，或关闭 DirectML。未附带运行库的普通开发构建可以在模型目录安装经过校验的 `onnxruntime-directml-1.24.4.dll`，配合系统 DirectML 使用。
 
 ### 界面语言
 
@@ -140,7 +142,7 @@ cargo build --release --locked
 
 在 Windows MSVC 目标下，构建脚本会读取 `../FoxUI-nsh/assets/FoxDenLab.svg` 与冰川配色生成多尺寸程序图标（`16`–`256` px），并通过 `rc.exe` 链接到可执行文件中。
 
-如需在构建时将 PP-OCRv5 Mobile 与 ONNX Runtime 离线包直接嵌入程序，可在运行 `cargo build` 前设置环境变量 `FOXGLOSS_PADDLE_BUNDLE` 指向离线包路径。
+如需在构建时嵌入 PP-OCRv5 Mobile 模型，可在运行 `cargo build` 前设置 `FOXGLOSS_PADDLE_BUNDLE` 指向模型压缩包，并将生成的 `runtime` 目录中的 DLL 放到程序旁边。
 
 ### 生成 Windows 安装包
 
@@ -151,7 +153,7 @@ cargo build --release --locked
 ./ci/New-WindowsPackages.ps1 -BundleOcr
 ```
 
-第一条生成普通版，第二条生成 OCR 离线版。若自行设置 `FOXGLOSS_PADDLE_BUNDLE`，请把对应 ONNX Runtime 的 `ThirdPartyNotices.txt` 放在离线包旁边。
+第一条生成普通版，第二条生成 OCR 离线版。打包脚本会校验固定版本的微软 NuGet 包，将 x64 运行库及许可声明放入两种发行包。
 
 Windows CI 并行运行测试和打包，分别缓存 Cargo 依赖。CI 会核对两种安装器与便携包的文件，验证安装冲突拦截和卸载。手动运行工作流时勾选 `bundle_ocr` 即可构建并测试离线版。
 
@@ -196,4 +198,5 @@ FoxGloss 采用 **LGPLv3 + Open Claude Clause（`LGPL3-OC-1.0`）**，SPDX 标�
 | Google Material Icons Outlined | Apache-2.0 | [`icons/LICENSE`](https://github.com/KenRouKoro/FoxUI-nsh/blob/main/icons/LICENSE) |
 | PP-OCRv5 / OAR-OCR | Apache-2.0 | [`licenses/PP-OCRv5-OAR-OCR-Apache-2.0.txt`](licenses/PP-OCRv5-OAR-OCR-Apache-2.0.txt) |
 | ONNX Runtime | MIT | [`licenses/ONNX-Runtime-LICENSE.txt`](licenses/ONNX-Runtime-LICENSE.txt) |
+| Microsoft DirectML | 微软软件许可条款 | Windows 发行包内的 `licenses/DirectML-LICENSE.txt` 和 `licenses/DirectML-ThirdPartyNotices.txt` |
 | `unicode-ident` | `(MIT OR Apache-2.0) AND Unicode-3.0` | [`licenses/Unicode-3.0.txt`](licenses/Unicode-3.0.txt) |
