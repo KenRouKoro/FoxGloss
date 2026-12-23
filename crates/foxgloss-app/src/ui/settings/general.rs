@@ -138,7 +138,7 @@ fn bindings(app: AppStore) -> View {
                 }),
             );
         list = list.child(row).child(when(conflict, move || {
-            fox::sub(move || {
+            note(move || {
                 app.hotkey_errors
                     .with(|m| m.get(&id).map(|e| e.text(app)).unwrap_or_default())
             })

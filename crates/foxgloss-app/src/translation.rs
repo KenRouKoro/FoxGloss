@@ -40,7 +40,6 @@ pub(crate) struct Translation {
     pub mode: Signal<Option<ReasoningMode>>,
     pub expanded: Signal<bool>,
     pub show_thoughts: Signal<bool>,
-    pub thoughts_scroll: Stored<Option<ElementRef>>,
     pub copied: Signal<bool>,
     pub ocr_id: Signal<String>,
     pub capture: Stored<Option<Arc<CaptureRegion>>>,
@@ -65,7 +64,6 @@ impl Translation {
             mode: signal(None),
             expanded: signal(false),
             show_thoughts: signal(false),
-            thoughts_scroll: stored(None),
             copied: signal(false),
             ocr_id: signal(String::new()),
             capture: stored(None),
@@ -109,8 +107,15 @@ impl Translation {
 
     pub fn stop(self) {
         self.surface.task.get().cancel();
-        self.stage.set(Stage::Idle);
+        self.finish_thinking(Stage::Idle);
         self.status.set("已停止");
+    }
+
+    fn finish_thinking(self, next: Stage) {
+        if self.stage.get_untracked() == Stage::Thinking {
+            self.show_thoughts.set(false);
+        }
+        self.stage.set(next);
     }
 
     pub fn reasoning(self, app: AppStore) -> (ReasoningMode, bool) {
@@ -196,13 +201,11 @@ impl Translation {
                             }
                             if expose {
                                 self.thoughts.update(|t| t.push_str(&delta));
-                                self.scroll_thoughts();
                             }
                         }
                         ItemDelta { delta, .. } if !delta.is_empty() => {
-                            self.show_thoughts.set(false);
                             if self.output.with_untracked(String::is_empty) {
-                                self.stage.set(Stage::Translating);
+                                self.finish_thinking(Stage::Translating);
                                 self.status.set("");
                             }
                             self.output.update(|t| t.push_str(&delta));
@@ -211,13 +214,12 @@ impl Translation {
                         ItemFinished {
                             translated_text, ..
                         } => {
-                            self.show_thoughts.set(false);
-                            self.stage.set(Stage::Translating);
+                            self.finish_thinking(Stage::Translating);
                             self.status.set("");
                             self.output.set(translated_text);
                         }
                         Error { message, .. } => {
-                            self.stage.set(Stage::Idle);
+                            self.finish_thinking(Stage::Idle);
                             self.status.set("");
                             stream_error = Some(message);
                         }
@@ -226,7 +228,7 @@ impl Translation {
                 }
                 let result = job.await;
                 if !token.is_cancelled() {
-                    self.stage.set(Stage::Idle);
+                    self.finish_thinking(Stage::Idle);
                     self.status.set("");
                     match result {
                         Ok(Ok(())) => {
@@ -251,14 +253,6 @@ impl Translation {
             if expose {
                 self.show_thoughts.set(true);
             }
-        }
-    }
-
-    pub fn scroll_thoughts(self) {
-        if self.show_thoughts.get_untracked()
-            && let Some(scroll) = self.thoughts_scroll.get()
-        {
-            scroll.scroll_to_end(false);
         }
     }
 

@@ -58,7 +58,15 @@ impl Surface {
     pub fn show(self, bounds: WindowFrame) {
         if let Some(win) = self.window.get() {
             if !self.pinned.get_untracked() && self.kind != WindowKind::Settings {
-                win.set_bounds(bounds);
+                // Reusing an open translation window only changes its anchor.
+                win.set_bounds(match self.kind {
+                    WindowKind::QuickTranslate | WindowKind::ScreenshotTranslate => WindowFrame {
+                        width: None,
+                        height: None,
+                        ..bounds
+                    },
+                    _ => bounds,
+                });
             }
             win.focus();
             return;
@@ -104,39 +112,70 @@ impl Surface {
         self.pinned.set(pinned);
     }
 
-    fn max_height(self) -> Option<Points> {
-        let window = self.window.get()?;
-        let display = window.state().and_then(|state| state.display);
-        let displays = desktop::displays();
-        displays
-            .iter()
-            .find(|d| Some(d.id) == display)
-            .or_else(|| displays.iter().find(|d| d.primary))
-            .map(|d| px(d.visible_bounds.size.height.0 * Self::SCREENSHOT_MAX_HEIGHT_RATIO))
-    }
-
-    pub fn auto_resize(self, preferred_height: f32) {
-        if self.kind != WindowKind::ScreenshotTranslate || preferred_height <= 0.0 {
-            return;
-        }
-        let Some(window) = self.window.get() else {
+    /// Fit content until the user resizes this instance. These values live with the
+    /// mounted window, so closing and reopening starts a new automatic layout.
+    pub fn fit_height(
+        self,
+        viewport: Signal<Size<Points>>,
+        preferred_height: impl Fn() -> Option<f32> + 'static,
+    ) {
+        let Some(win) = self.window.get() else {
             return;
         };
-        let Some(state) = window.state() else {
-            return;
-        };
-        let max_height = self
-            .max_height()
-            .map(|height| height.0)
-            .unwrap_or(preferred_height);
-        let height = preferred_height.min(max_height).max(1.0);
-        if (state.bounds.size.height.0 - height).abs() > 1.0 {
-            window.set_bounds(WindowFrame {
-                height: Some(px(height)),
-                animated: Some(false),
-                ..WindowFrame::default()
-            });
-        }
+        let previous = stored(None::<Size<Points>>);
+        let pending = stored(None::<Points>);
+        let manual = stored(false);
+        effect(move || {
+            if manual.get() {
+                return;
+            }
+            let Some(state) = win.state() else { return };
+            let live = viewport.get();
+            let settled = state.content_bounds.size;
+            let changed = |a: Points, b: Points| (a.0 - b.0).abs() > 1.;
+            // NSH updates the viewport during a drag and reports window bounds after
+            // release. Never send a competing resize while the two disagree.
+            if state.minimized
+                || changed(live.width, settled.width)
+                || changed(live.height, settled.height)
+            {
+                return;
+            }
+            if let Some(old) = previous.replace(Some(settled))
+                && (changed(old.width, settled.width)
+                    || (changed(old.height, settled.height)
+                        && pending.get().is_none_or(|h| changed(h, settled.height))))
+            {
+                manual.replace(true);
+                return;
+            }
+            // Keep at most one resize in flight, even during a stream of text updates.
+            if let Some(target) = pending.get() {
+                if changed(target, settled.height) {
+                    return;
+                }
+                pending.replace(None);
+            }
+            let Some(preferred) = preferred_height() else {
+                return;
+            };
+            let displays = desktop::displays();
+            let limit = displays
+                .iter()
+                .find(|d| Some(d.id) == state.display)
+                .or_else(|| displays.iter().find(|d| d.primary))
+                .map(|d| d.visible_bounds.size.height.0 * Self::SCREENSHOT_MAX_HEIGHT_RATIO)
+                .unwrap_or(preferred);
+            let height = px(preferred.min(limit).max(1.));
+            if changed(settled.height, height) {
+                pending.replace(Some(height));
+                win.set_bounds(WindowFrame {
+                    height: Some(height),
+                    animated: Some(false),
+                    ..WindowFrame::default()
+                });
+            }
+        });
     }
 
     pub fn popup(self, opened: bool) {
@@ -238,10 +277,7 @@ impl Surface {
             }
             let mut window = desktop::window().id(id).title(title);
             let (width, height, min) = match self.kind {
-                WindowKind::QuickTranslate => {
-                    attr.max_size = Some(Some(size(px(480.), px(520.))));
-                    (420., 280., Some(size(px(392.), px(235.))))
-                }
+                WindowKind::QuickTranslate => (420., 280., Some(size(px(392.), px(235.)))),
                 WindowKind::Settings => {
                     if let Some(d) = desktop::displays().iter().find(|d| d.primary) {
                         window = window.display(d.id);
@@ -254,15 +290,6 @@ impl Surface {
                     (760., 560., Some(size(px(680.), px(480.))))
                 }
                 WindowKind::ScreenshotSelector => (0., 0., None),
-                WindowKind::ScreenshotTranslate => {
-                    if let Some(d) = desktop::displays().iter().find(|d| d.primary) {
-                        attr.max_size = Some(Some(size(
-                            d.visible_bounds.size.width,
-                            px(d.visible_bounds.size.height.0 * Self::SCREENSHOT_MAX_HEIGHT_RATIO),
-                        )));
-                    }
-                    (540., 380., Some(size(px(510.), px(312.))))
-                }
                 _ => (540., 380., Some(size(px(510.), px(312.)))),
             };
             attr.min_size = Some(min);

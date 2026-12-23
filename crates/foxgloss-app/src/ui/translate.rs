@@ -137,65 +137,74 @@ fn badge(content: impl IntoReactive<SharedString>) -> View {
 }
 
 const SCREENSHOT_MIN_WINDOW_HEIGHT: f32 = 380.;
-const SCREENSHOT_CHROME_HEIGHT: f32 = 112.;
-const SCREENSHOT_SPLIT_HANDLE_HEIGHT: f32 = 4.;
 const SCREENSHOT_PANE_MIN_HEIGHT: f32 = 100.;
-const TEXT_LINE_HEIGHT: f32 = 20.;
+const SPLIT_LINE: f32 = 1.;
+const THOUGHT_ROWS: usize = 3;
+const THOUGHT_LINE_HEIGHT: f32 = 18.;
 
-fn estimated_line_count(text: &str, width: f32) -> usize {
-    let columns = (width / 7.).floor().max(20.) as usize;
-    text.lines()
-        .map(|line| {
-            let units = line.chars().fold(0usize, |sum, c| {
-                sum + usize::from(matches!(
-                    c,
-                    '\u{1100}'..='\u{11ff}'
-                        | '\u{2e80}'..='\u{9fff}'
-                        | '\u{ac00}'..='\u{d7ff}'
-                        | '\u{f900}'..='\u{faff}'
-                        | '\u{fe30}'..='\u{fe6f}'
-                        | '\u{ff00}'..='\u{ffef}'
-                )) + 1
-            });
-            units.max(1).div_ceil(columns)
-        })
-        .sum::<usize>()
-        .max(1)
+// The native split handle overlaps the panes. Only its 1pt rule takes layout space.
+fn screenshot_chrome_height() -> f32 {
+    52. + 44. + 16. + 2. * fox::frame_width().0 + SPLIT_LINE
 }
 
-fn screenshot_pane_sizes(p: Translation, width: Points) -> (f32, f32) {
-    let text_width = (width.0 - 48.).max(240.);
-    let source_lines = estimated_line_count(&p.source.get(), text_width);
-    let output_lines = estimated_line_count(&p.output.get(), text_width);
-    let source_content = 42. + source_lines as f32 * TEXT_LINE_HEIGHT;
-    let output_content = 42. + output_lines as f32 * TEXT_LINE_HEIGHT;
-    let base = source_content
-        .max(output_content)
-        .max(SCREENSHOT_PANE_MIN_HEIGHT);
-    let thoughts = if p.show_thoughts.get() {
-        let lines = estimated_line_count(&p.thoughts.get(), text_width);
-        (28. + lines as f32 * 18.).min(240.)
-    } else {
-        0.
-    };
-    (base, base + thoughts)
+// Stream deltas are token fragments. Keep complete lines, including the unfinished last one.
+fn recent_thoughts(text: &str) -> String {
+    let mut tail: Vec<_> = text
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(THOUGHT_ROWS)
+        .collect();
+    tail.reverse();
+    tail.join("\n")
 }
 
-fn result_body(app: AppStore, p: Translation) -> fox::Flex {
-    let thoughts_scroll = element_ref();
-    p.thoughts_scroll.replace(Some(thoughts_scroll));
-    cleanup(move || {
-        p.thoughts_scroll.replace(None);
-    });
-    effect(move || {
-        p.thoughts.get();
-        if p.show_thoughts.get() {
-            p.scroll_thoughts();
-        }
-    });
+fn thoughts(p: Translation) -> impl IntoElement {
+    when(
+        move || p.stage.get() == Stage::Thinking,
+        move || {
+            // Bottom-align wrapped lines as well. Long paragraphs never grow the live preview.
+            view()
+                .max_h(|| px(THOUGHT_ROWS as f32 * THOUGHT_LINE_HEIGHT * font_scale()))
+                .overflow_hidden()
+                .justify_end()
+                .child(
+                    fox::sub(move || p.thoughts.with(|s| recent_thoughts(s)))
+                        .select_text()
+                        .line_height(px(THOUGHT_LINE_HEIGHT))
+                        .flex_shrink_0(),
+                )
+        },
+    )
+    .otherwise(move || {
+        scroll().max_h(px(240.)).min_h(px(0.)).child(
+            view()
+                .selectable(true)
+                .child(fox::sub(move || p.thoughts.get()).select_text()),
+        )
+    })
+}
+
+fn result_body(
+    app: AppStore,
+    p: Translation,
+    output_bounds: Option<Signal<Bounds<Points>>>,
+) -> fox::Flex {
+    let mut output = view().selectable(true).flex_shrink_0().child(
+        fox::label(move || p.output.get())
+            .test_id("translation")
+            .select_text()
+            .text_color(|| role("ink")),
+    );
+    if let Some(bounds) = output_bounds {
+        // The output's actual offset includes the disclosure even when collapsed, as well
+        // as the reasoning preview, status, errors and the gaps between visible controls.
+        output = output.on_layout(move |b: &Bounds<Points>| bounds.set(*b));
+    }
     fox::flex()
         .vertical()
         .nowrap()
+        .flex_shrink_0()
         .size(fox::SpaceSize::Small)
         .child(when(
             move || p.reasoning(app).1 && !p.thoughts.with(String::is_empty),
@@ -212,13 +221,7 @@ fn result_body(app: AppStore, p: Translation) -> fox::Flex {
                             .child(fox::label(app.text_fn("思考过程"))),
                     )
                     .child(when(p.show_thoughts, move || {
-                        fox::enter(view(), 180., 6.).child(
-                            scroll()
-                                .element_ref(&thoughts_scroll)
-                                .max_h(px(240.))
-                                .min_h(px(0.))
-                                .child(fox::sub(move || p.thoughts.get()).selectable(true)),
-                        )
+                        fox::enter(view(), 180., 6.).child(thoughts(p))
                     }))
             },
         ))
@@ -237,28 +240,28 @@ fn result_body(app: AppStore, p: Translation) -> fox::Flex {
                         app.text(p.status.get())
                     }
                 })
+                .select_text()
             },
         ))
-        .child(
-            fox::label(move || p.output.get())
-                .test_id("translation")
-                .selectable(true)
-                .text_color(|| role("ink")),
-        )
+        .child(output)
 }
 
-fn result(app: AppStore, p: Translation, padded_left: bool) -> fox::LayoutContent {
+fn result(
+    app: AppStore,
+    p: Translation,
+    output_bounds: Option<Signal<Bounds<Points>>>,
+) -> fox::LayoutContent {
     fox::layout_content()
         .padded(false)
         .scroll(fox::ScrollMode::Adaptive)
         .content_style(move |v| {
-            if padded_left {
+            if output_bounds.is_none() {
                 v.px_4().py_2()
             } else {
                 v.pr_3()
             }
         })
-        .child(result_body(app, p))
+        .child(result_body(app, p, output_bounds))
 }
 
 fn source(app: AppStore, p: Translation, title: &'static str) -> Input {
@@ -274,16 +277,20 @@ fn source(app: AppStore, p: Translation, title: &'static str) -> Input {
     .on_blur(move || p.surface.editing(false))
 }
 
-fn panel(p: Translation) -> View {
-    fox::enter(paper(), 180., 6.).on_touch(move |e: &TouchEvent| {
-        if e.phase == TouchPhase::End {
-            p.surface.editing(false);
-        }
-    })
+fn panel(p: Translation, viewport: Signal<Size<Points>>) -> View {
+    // The app surface also hosts other windows. Measure this panel's own client area.
+    fox::enter(paper(), 180., 6.)
+        .on_layout(move |b: &Bounds<Points>| viewport.set(b.size))
+        .on_touch(move |e: &TouchEvent| {
+            if e.phase == TouchPhase::End {
+                p.surface.editing(false);
+            }
+        })
 }
 
 pub(crate) fn quick(app: AppStore) -> View {
     let p = app.quick;
+    let viewport = signal(size(px(420.), px(280.)));
     let running = move || matches!(p.stage.get(), Stage::Translating | Stage::Thinking);
     let action = move || {
         if running() {
@@ -371,12 +378,12 @@ pub(crate) fn quick(app: AppStore) -> View {
         // Window frame, footer insets and two 8pt gaps.
         52. + preferred.get() + toggle
     });
-    let compact = move || window().width.0 < required.get() + copy_width.get();
-    let compact_toggle = move || window().width.0 < required.get() + 36.;
+    let compact = move || viewport.get().width.0 < required.get() + copy_width.get();
+    let compact_toggle = move || viewport.get().width.0 < required.get() + 36.;
     let lang_width = computed(move || {
         if compact_toggle() {
             // Fill the space between the two 36pt icon buttons.
-            (window().width.0 - 52. - 72.).max(106.)
+            (viewport.get().width.0 - 52. - 72.).max(106.)
         } else {
             preferred.get()
         }
@@ -389,11 +396,11 @@ pub(crate) fn quick(app: AppStore) -> View {
         }));
         p.translate(app);
     };
-    panel(p)
+    panel(p, viewport)
         .child(header(top))
         .child(original)
         .child(when(move || !p.expanded.get(), fox::divider))
-        .child(result(app, p, true))
+        .child(result(app, p, None))
         .child(
             fox::layout_footer().bordered().child(
                 fox::space()
@@ -428,6 +435,7 @@ pub(crate) fn quick(app: AppStore) -> View {
 
 pub(crate) fn screenshot(app: AppStore) -> View {
     let p = app.photo;
+    let viewport = signal(size(px(540.), px(SCREENSHOT_MIN_WINDOW_HEIGHT)));
     cleanup(move || {
         p.capture.try_with(|v| *v = None);
         p.document.try_with(|v| *v = None);
@@ -436,7 +444,7 @@ pub(crate) fn screenshot(app: AppStore) -> View {
     const RESERVED: f32 = 96. + 36. + 4. * 8.;
     let preferred = computed(move || language_width(app));
     let lang_width = computed(move || {
-        let available = window().width.0 - RESERVED - 36. - 30. - 28.;
+        let available = viewport.get().width.0 - RESERVED - 36. - 30. - 28.;
         preferred.get().min(available.max(106.))
     });
     let copy_width = copy_width(app);
@@ -453,9 +461,9 @@ pub(crate) fn screenshot(app: AppStore) -> View {
             base + 36. + 28.,
         )
     });
-    let compact = move || window().width.0 < thresholds.get().0;
-    let compact_retry = move || window().width.0 < thresholds.get().1;
-    let compact_source = move || window().width.0 < thresholds.get().2;
+    let compact = move || viewport.get().width.0 < thresholds.get().0;
+    let compact_retry = move || viewport.get().width.0 < thresholds.get().1;
+    let compact_source = move || viewport.get().width.0 < thresholds.get().2;
     let mode_widths = computed(move || {
         let font = format!("500 {}px \"{}\"", 13. * font_scale(), fox::SANS);
         let pair = |first, second| {
@@ -466,16 +474,20 @@ pub(crate) fn screenshot(app: AppStore) -> View {
         (pair("提字翻译", "原图覆写"), pair("提字模式", "覆写模式"))
     });
     // Leave room for the OCR selector, three tools, padding and gaps.
-    let short_titles = move || window().width.0 < mode_widths.get().0 + 328.;
+    let short_titles = move || viewport.get().width.0 < mode_widths.get().0 + 328.;
     let mode = fox::segments(|| 2, move || usize::from(p.overlay.get()))
         .w(move || {
             let (full, short) = mode_widths.get();
             let width = if short_titles() {
                 short.max(180.)
             } else {
-                full.max(if window().width.0 < 560. { 180. } else { 232. })
+                full.max(if viewport.get().width.0 < 560. {
+                    180.
+                } else {
+                    232.
+                })
             };
-            px(width.min((window().width.0 - 260.).max(180.)))
+            px(width.min((viewport.get().width.0 - 260.).max(180.)))
         })
         .child(
             fox::segment_tab(
@@ -563,6 +575,9 @@ pub(crate) fn screenshot(app: AppStore) -> View {
         },
         move |_| p.translate(app),
     );
+    let source_text = signal(px(0.));
+    let caption = signal(px(18.));
+    let output = signal(Bounds::<Points>::default());
     let make_source = move || {
         fox::flex()
             .vertical()
@@ -570,11 +585,18 @@ pub(crate) fn screenshot(app: AppStore) -> View {
             .size(fox::SpaceSize::Small)
             .size_full()
             .min_h(px(0.))
-            .child(fox::sub(app.text_fn("原文   Ctrl+Enter 重译")))
+            .child(
+                fox::sub(app.text_fn("原文   Ctrl+Enter 重译"))
+                    .flex_shrink_0()
+                    .on_layout(move |b: &Bounds<Points>| caption.set(b.size.height)),
+            )
             .child(
                 fox::field_box(
                     source(app, p, "OCR 原文")
                         .multiline(true)
+                        .on_content_size_change(move |size: &Size<Points>| {
+                            source_text.set(size.height);
+                        })
                         .submit_behavior(SubmitBehavior::Newline)
                         .readonly(busy)
                         .h_full()
@@ -592,21 +614,36 @@ pub(crate) fn screenshot(app: AppStore) -> View {
             .size(fox::SpaceSize::Small)
             .size_full()
             .min_h(px(0.))
-            .child(fox::sub(app.text_fn("译文")))
-            .child(result(app, p, false))
+            .child(fox::sub(app.text_fn("译文")).flex_shrink_0())
+            .child(result(app, p, Some(output)))
     };
-    let pane_width = signal(px(508.));
-    effect(move || {
-        let width = pane_width.get();
-        let (source, result) = screenshot_pane_sizes(p, width);
-        if !p.overlay.get() {
-            p.surface.auto_resize(
-                SCREENSHOT_MIN_WINDOW_HEIGHT.max(
-                    SCREENSHOT_CHROME_HEIGHT + source + result + SCREENSHOT_SPLIT_HANDLE_HEIGHT,
-                ),
-            );
+    p.surface.fit_height(viewport, move || {
+        if p.overlay.get() {
+            return None;
         }
+        // The input reports its wrapped text only. Include both 8pt insets and its borders.
+        let original = source_text.get().0 + 16. + fox::frame_width().0 + 2.;
+        let result = output.get();
+        let labels = 8. + caption.get().0 + fox::SpaceSize::Small.gaps().1.0;
+        let pane = (labels + original.max(result.size.height.0))
+            .ceil()
+            .max(SCREENSHOT_PANE_MIN_HEIGHT);
+        let height = screenshot_chrome_height() + pane * 2. + result.origin.y.0;
+        Some(SCREENSHOT_MIN_WINDOW_HEIGHT.max(height.ceil()))
     });
+    // Keep the extra controls at their full height even at the screen limit or after
+    // a manual window resize. A dragged divider instead keeps the user's proportion.
+    let split_ratio = signal(None::<f32>);
+    let source_size = move || {
+        let available = (viewport.get().height.0 - screenshot_chrome_height()).max(0.);
+        let height = match split_ratio.get() {
+            Some(ratio) => available * ratio,
+            None => (available - output.get().origin.y.0) / 2.,
+        };
+        px(height
+            .max(72.)
+            .min((available - SCREENSHOT_PANE_MIN_HEIGHT).max(72.)))
+    };
     let body = move || {
         view()
             .flex_1()
@@ -614,33 +651,38 @@ pub(crate) fn screenshot(app: AppStore) -> View {
             .min_h(px(0.))
             .px_4()
             .py_2()
-            .on_layout(move |bounds: &Bounds<Points>| pane_width.set(bounds.size.width))
             .child(
                 fox::split(Axis::Vertical)
                     .flex_1()
+                    .on_resize(move |sizes: &Vec<Points>| {
+                        if let [top, bottom] = sizes.as_slice()
+                            && top.0 + bottom.0 > 0.
+                        {
+                            split_ratio.set(Some(top.0 / (top.0 + bottom.0)));
+                        }
+                    })
                     .child(
                         fox::split_pane()
                             .test_id("source-pane")
-                            .size(move || px(screenshot_pane_sizes(p, pane_width.get()).0))
+                            .size(source_size)
                             .min_size(px(72.))
                             .child(make_source().pb_2()),
                     )
                     .child(
                         fox::split_pane()
                             .test_id("result-pane")
-                            .size(move || px(screenshot_pane_sizes(p, pane_width.get()).1))
-                            .min_size(px(100.))
+                            .min_size(px(SCREENSHOT_PANE_MIN_HEIGHT))
                             .child(make_result().pt_2()),
                     ),
             )
     };
-    panel(p)
+    panel(p, viewport)
         .child(header(top))
         .child(
             when(p.overlay, move || {
                 fox::inset_group()
                     .m_3()
-                    .child(result(app, p, false))
+                    .child(result(app, p, Some(output)))
                     .flex_1()
             })
             .otherwise(body),

@@ -518,7 +518,7 @@ pub(super) fn models(editor: Editor) -> fox::Flex {
         .child(when(
             move || models.current.get().is_none(),
             move || {
-                fox::sub(
+                note(
                     editor
                         .app
                         .text_fn("先添加模型，再到翻译 Agent 中绑定模型。"),
@@ -636,7 +636,7 @@ pub(super) fn models(editor: Editor) -> fox::Flex {
                         .title(d.app.text_fn("高级与回退"))
                         .title_placement(fox::TitlePlacement::Left),
                 )
-                .child(fox::sub(move || d.app.message("配置 ID   {}", &[&d.id()])))
+                .child(note(move || d.app.message("配置 ID   {}", &[&d.id()])))
                 .child(d.json("回退模型 ID（字符串数组）", "/fallback_model_ids"))
         }))
 }

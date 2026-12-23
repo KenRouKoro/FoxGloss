@@ -64,7 +64,7 @@ pub fn App() -> impl IntoElement {
                                     .child(
                                         fox::label(error.clone())
                                             .text_color(|| fox::theme().destructive)
-                                            .selectable(true),
+                                            .select_text(),
                                     ),
                             )
                             .child(

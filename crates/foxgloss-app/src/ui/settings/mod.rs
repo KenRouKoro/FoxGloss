@@ -22,6 +22,10 @@ const TABS: [(&str, Icon); 5] = [
 const COLLAPSED_WIDTH: f32 = 48.;
 const TAB_HEIGHT: f32 = 40.;
 
+fn note(content: impl IntoReactive<SharedString>) -> Text {
+    fox::sub(content).select_text()
+}
+
 fn form_grid(cols: impl Into<fox::Responsive<u16>>) -> fox::Grid {
     let (x, y) = fox::SpaceSize::Medium.gaps();
     fox::grid().cols(cols).x_gap(x.0).y_gap(y.0).items_end()
@@ -216,7 +220,7 @@ pub(crate) fn settings(app: AppStore) -> View {
                         .child(
                             fox::label(message)
                                 .test_id("settings-status")
-                                .selectable(true)
+                                .select_text()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .number_of_lines(2)
@@ -258,7 +262,7 @@ pub(crate) fn settings(app: AppStore) -> View {
 }
 
 fn about(app: AppStore) -> fox::Flex {
-    let mut page = fox::flex()
+    let overview = fox::flex()
         .vertical()
         .nowrap()
         .size(fox::SpaceSize::Large)
@@ -288,8 +292,7 @@ fn about(app: AppStore) -> fox::Flex {
                                 .child(fox::sub(app.text_fn("许可页面")))
                                 .child(
                                     fox::sub(move || crate::i18n::license_url(app.language()))
-                                        .font_family(fox::MONO)
-                                        .selectable(true),
+                                        .font_family(fox::MONO),
                                 ),
                         ),
                 ),
@@ -307,7 +310,13 @@ fn about(app: AppStore) -> fox::Flex {
         .child(fox::sub("unicode-ident  ·  (MIT OR Apache-2.0) AND Unicode-3.0"))
         .child(fox::sub(app.text_fn(
             "ONNX Runtime 第三方声明随分发包附带（licenses/ThirdPartyNotices.txt）。",
-        )))
+        )));
+    // One selection can cross the dependency rows, but never the disclosure buttons.
+    let mut page = fox::flex()
+        .vertical()
+        .nowrap()
+        .size(fox::SpaceSize::Large)
+        .child(view().selectable(true).child(overview))
         .child(fox::divider().dashed());
     for (label, body) in [
         ("FoxGloss 许可全文", include_str!("../../../../../LICENSE")),
@@ -341,7 +350,9 @@ fn about(app: AppStore) -> fox::Flex {
                     .child(fox::chevron(move || open.get(), 14.))
                     .child(fox::label(app.text_fn(label))),
             )
-            .child(when(open, move || fox::sub(body).selectable(true)));
+            .child(when(open, move || {
+                view().selectable(true).child(note(body))
+            }));
     }
     page
 }

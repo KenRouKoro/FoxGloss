@@ -49,7 +49,7 @@ fn chain(editor: Editor) -> View {
                     },
                 ))),
         )
-        .child(fox::sub(editor.app.text_fn("识别失败后依次尝试以下来源")))
+        .child(note(editor.app.text_fn("识别失败后依次尝试以下来源")))
         .child(each(
             move || ids.get(),
             String::clone,
@@ -67,6 +67,7 @@ fn chain(editor: Editor) -> View {
                                 .map(|(_, name)| name)
                                 .unwrap_or_else(|| id.get())
                         })
+                        .select_text()
                         .flex_1(),
                     )
                     .child(
@@ -145,7 +146,7 @@ fn local_status(app: AppStore) -> View {
                             fox::label(app.text_fn("Windows Media OCR 语言"))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(fox::sub(move || languages.get())),
+                        .child(note(move || languages.get())),
                 ),
             )
             .item(
@@ -155,7 +156,7 @@ fn local_status(app: AppStore) -> View {
                         .nowrap()
                         .size(fox::SpaceSize::Small)
                         .child(fox::label("Windows OneOCR").font_weight(FontWeight::SEMIBOLD))
-                        .child(fox::sub(move || probe.get())),
+                        .child(note(move || probe.get())),
                 ),
             ),
     )
@@ -284,7 +285,7 @@ fn provider(editor: Editor, d: Draft) -> View {
             .child(d.optional("语言代码（留空使用系统语言）", "/provider/language_tag")),
         "paddle_ocr_onnx" => fox::column()
             .child(d.field("PaddleOCR 模型目录", "/provider/model_dir"))
-            .child(fox::sub(move || {
+            .child(note(move || {
                 // Invalidate the file check on completion, without probing on every progress event.
                 if installer.running.get() && installer.dir.get() == model_dir(d) {
                     return String::new();
@@ -326,14 +327,14 @@ fn provider(editor: Editor, d: Draft) -> View {
                         }),
                     )
                     .child(
-                        fox::sub(move || installer.message(d.app, &model_dir(d)))
+                        note(move || installer.message(d.app, &model_dir(d)))
                             .test_id("paddle-install-status")
                             .flex_1()
                             .min_w(px(0.)),
                     ),
             )
             .child(d.toggle("使用 DirectML 加速", "/provider/use_directml"))
-            .child(fox::sub(d.app.text_fn(
+            .child(note(d.app.text_fn(
                 "需要 ONNX Runtime 1.18 或更高版本。可用 ORT_DYLIB_PATH 指定运行库。",
             )))
             .child(
@@ -341,7 +342,7 @@ fn provider(editor: Editor, d: Draft) -> View {
                     .test_id("paddle-preload")
                     .disabled(move || d.get("/enabled") != true),
             )
-            .child(fox::sub(move || preload_status(d)).test_id("paddle-preload-status")),
+            .child(note(move || preload_status(d)).test_id("paddle-preload-status")),
         "vision_llm" => fox::column()
             .child(editor.model_pick(d, "/provider/model_profile_id", true))
             .child(d.optional("识别提示词", "/provider/prompt_override"))
@@ -410,7 +411,7 @@ fn provider(editor: Editor, d: Draft) -> View {
                 "HTTP/2 失败时回退到 HTTP/1.1",
                 "/provider/http_compat/fallback_to_http1_1",
             )),
-        _ => fox::column().child(fox::sub(d.app.text_fn("OneOCR 仅提供本机探测"))),
+        _ => fox::column().child(note(d.app.text_fn("OneOCR 仅提供本机探测"))),
     }
 }
 

@@ -150,7 +150,7 @@ fn agent_form(editor: Editor, d: Draft) -> View {
                 .child(make_default),
         )
         .child(d.multi("提示词模板", "/prompt_template", 92.))
-        .child(fox::sub(
+        .child(note(
             d.app
                 .text_fn("可用变量   {{source_lang}}   {{target_lang}}"),
         ))

@@ -125,7 +125,7 @@ fn error(app: AppStore, p: Translation) -> impl IntoElement {
                 })
             })
             .text_color(|| theme().destructive)
-            .selectable(true)
+            .select_text()
         },
     )
 }
