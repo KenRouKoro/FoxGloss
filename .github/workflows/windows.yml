@@ -1,0 +1,86 @@
+name: FoxGloss Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bundle_ocr:
+        description: Embed PP-OCRv5 Mobile and ONNX Runtime
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: FoxGloss
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Check out FoxGloss
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: FoxGloss
+          persist-credentials: false
+
+      - name: Check out FoxUI next to FoxGloss
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KenRouKoro/FoxUI-nsh
+          ref: e3655617a78c9d6fa0d5bcdc4d62c5c9c5da5559
+          path: FoxUI-nsh
+          persist-credentials: false
+
+      - name: Use the workspace toolchain
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -Vv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo -V
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/clean-target" >> $env:GITHUB_ENV
+
+      - name: Prepare verified OCR assets
+        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ocr
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'foxgloss-ocr'
+          ./ci/New-OcrBundle.ps1 -Destination $dir
+          "FOXGLOSS_PADDLE_BUNDLE=$dir/paddle-bundle.zip" >> $env:GITHUB_ENV
+
+      - name: Build the Windows application
+        run: cargo build --locked --release -p foxgloss-app
+
+      - name: Compile the workspace tests
+        run: cargo test --locked --workspace --no-run
+
+      - name: Collect the executable and notices
+        run: |
+          $out = (New-Item -ItemType Directory -Path 'ci-output' -Force).FullName
+          $ui = (New-Item -ItemType Directory -Path "$out/licenses/FoxUI-nsh" -Force).FullName
+          Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/release/foxgloss-app.exe" -Destination "$out/FoxGloss.exe"
+          Copy-Item -LiteralPath 'LICENSE','README.md','README.zh-CN.md' -Destination $out
+          Copy-Item -Path 'licenses/*.txt' -Destination "$out/licenses"
+          Copy-Item -LiteralPath '../FoxUI-nsh/LICENSE','../FoxUI-nsh/licenses/GPL-3.0.txt' -Destination $ui
+          Copy-Item -Path '../FoxUI-nsh/fonts/*-LICENSE.txt' -Destination $ui
+          Copy-Item -LiteralPath '../FoxUI-nsh/icons/LICENSE' -Destination "$ui/GoogleMaterialIconsOutlined-LICENSE.txt"
+          if ($env:FOXGLOSS_PADDLE_BUNDLE) {
+            Copy-Item -LiteralPath "$env:RUNNER_TEMP/foxgloss-ocr/ThirdPartyNotices.txt" -Destination "$out/licenses"
+          }
+          Get-FileHash -LiteralPath "$out/FoxGloss.exe" -Algorithm SHA256
+
+      - name: Upload the Windows build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FoxGloss-windows-x64${{ inputs.bundle_ocr && '-offline' || '' }}
+          path: FoxGloss/ci-output/
+          if-no-files-found: error
