@@ -16,7 +16,12 @@ permissions:
 
 jobs:
   windows:
+    name: Windows ${{ matrix.task }}
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [tests, packages]
     timeout-minutes: 90
     defaults:
       run:
@@ -36,7 +41,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: KenRouKoro/FoxUI-nsh
-          ref: e3655617a78c9d6fa0d5bcdc4d62c5c9c5da5559
+          ref: 2fcf6873e3b44fb2794431f88898a8b590c86008
           path: FoxUI-nsh
           persist-credentials: false
 
@@ -48,7 +53,17 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo -V
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/clean-target" >> $env:GITHUB_ENV
+          $toolchain = (rustup show active-toolchain).Split(' ')[0]
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: FoxGloss -> target
+          key: ${{ matrix.task }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Prepare verified OCR assets
         if: github.event_name == 'workflow_dispatch' && inputs.bundle_ocr
@@ -56,31 +71,55 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'foxgloss-ocr'
           ./ci/New-OcrBundle.ps1 -Destination $dir
           "FOXGLOSS_PADDLE_BUNDLE=$dir/paddle-bundle.zip" >> $env:GITHUB_ENV
+          "FOXGLOSS_PADDLE_MODEL_DIR=$dir/models" >> $env:GITHUB_ENV
 
-      - name: Build the Windows application
-        run: cargo build --locked --release -p foxgloss-app
+      # Compile every test. Physical displays and Windows OCR language packs
+      # are machine-specific, so only exercise those on a real desktop.
+      - name: Run workspace tests
+        if: matrix.task == 'tests'
+        run: >-
+          cargo test --locked --workspace --
+          --skip tests::windows::enumerates_physical_monitors_cursor_and_foreground_window
+          --skip tests::windows::real_capture_matches_monitor_and_desktop_dimensions
+          --skip media_reads_printed_text_and_word_rectangles
+          --skip registry_uses_the_requested_language_for_this_image
 
-      - name: Compile the workspace tests
-        run: cargo test --locked --workspace --no-run
+      - name: Build Windows packages
+        if: matrix.task == 'packages'
+        run: ./ci/New-WindowsPackages.ps1
 
-      - name: Collect the executable and notices
-        run: |
-          $out = (New-Item -ItemType Directory -Path 'ci-output' -Force).FullName
-          $ui = (New-Item -ItemType Directory -Path "$out/licenses/FoxUI-nsh" -Force).FullName
-          Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/release/foxgloss-app.exe" -Destination "$out/FoxGloss.exe"
-          Copy-Item -LiteralPath 'LICENSE','README.md','README.zh-CN.md' -Destination $out
-          Copy-Item -Path 'licenses/*.txt' -Destination "$out/licenses"
-          Copy-Item -LiteralPath '../FoxUI-nsh/LICENSE','../FoxUI-nsh/licenses/GPL-3.0.txt' -Destination $ui
-          Copy-Item -Path '../FoxUI-nsh/fonts/*-LICENSE.txt' -Destination $ui
-          Copy-Item -LiteralPath '../FoxUI-nsh/icons/LICENSE' -Destination "$ui/GoogleMaterialIconsOutlined-LICENSE.txt"
-          if ($env:FOXGLOSS_PADDLE_BUNDLE) {
-            Copy-Item -LiteralPath "$env:RUNNER_TEMP/foxgloss-ocr/ThirdPartyNotices.txt" -Destination "$out/licenses"
-          }
-          Get-FileHash -LiteralPath "$out/FoxGloss.exe" -Algorithm SHA256
+      - name: Verify checksums, installation and removal
+        if: matrix.task == 'packages'
+        run: ./ci/Test-WindowsPackages.ps1 -Manifest (Get-Item 'dist/packages/*-SHA256SUMS.txt').FullName
 
-      - name: Upload the Windows build
+      - name: Upload portable ZIP
+        if: matrix.task == 'packages'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: FoxGloss-windows-x64${{ inputs.bundle_ocr && '-offline' || '' }}
-          path: FoxGloss/ci-output/
+          path: FoxGloss/dist/packages/*.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload MSI
+        if: matrix.task == 'packages'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: FoxGloss/dist/packages/*.msi
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload NSIS installer
+        if: matrix.task == 'packages'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: FoxGloss/dist/packages/*-setup.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload SHA-256 checksums
+        if: matrix.task == 'packages'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: FoxGloss/dist/packages/*-SHA256SUMS.txt
+          archive: false
           if-no-files-found: error

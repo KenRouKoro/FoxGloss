@@ -48,7 +48,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     IcoEncoder::new(fs::File::create(out.join("foxgloss.ico"))?).encode_images(&frames)?;
 
-    fs::write(out.join("foxgloss.rc"), "1 ICON \"foxgloss.ico\"\r\n")?;
+    let version = env!("CARGO_PKG_VERSION");
+    let major = env!("CARGO_PKG_VERSION_MAJOR");
+    let minor = env!("CARGO_PKG_VERSION_MINOR");
+    let patch = env!("CARGO_PKG_VERSION_PATCH");
+    fs::write(
+        out.join("foxgloss.rc"),
+        format!(
+            r#"1 ICON "foxgloss.ico"
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "FoxDenLab"
+            VALUE "FileDescription", "FoxGloss"
+            VALUE "FileVersion", "{version}"
+            VALUE "OriginalFilename", "FoxGloss.exe"
+            VALUE "ProductName", "FoxGloss"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+        ),
+    )?;
     let status = find_msvc_tools::find(&target, "rc.exe")
         .ok_or("Windows SDK resource compiler (rc.exe) not found")?
         .current_dir(&out)

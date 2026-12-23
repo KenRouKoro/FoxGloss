@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="FoxGloss" Manufacturer="FoxDenLab" Language="1033"
+           Version="$(var.Version)" UpgradeCode="6C87DC1B-013A-4551-B778-4D0A3212C0AA">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of FoxGloss is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="FoxGloss.exe" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="FoxGloss.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/KenRouKoro/FoxGloss" />
+    <Property Id="NSIS_INSTALL" Secure="yes">
+      <RegistrySearch Id="CheckNSIS" Root="HKCU" Win64="yes" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\FoxGloss" Name="InstallLocation" />
+    </Property>
+    <Property Id="CURRENTBUILD">
+      <RegistrySearch Id="WindowsBuildNumber" Root="HKLM" Win64="yes" Type="raw"
+                      Key="Software\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" />
+    </Property>
+    <Condition Message="FoxGloss requires 64-bit Windows 10 or later.">
+      Installed OR (VersionNT64 AND CURRENTBUILD &gt;= 10240)
+    </Condition>
+    <Condition Message="Uninstall the NSIS version of FoxGloss before installing this MSI.">
+      Installed OR NOT NSIS_INSTALL
+    </Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="System64Folder" />
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsRoot" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="FoxGloss" FileSource="$(var.Payload)">
+            <Component Id="Application" Guid="86FB3E43-C005-4D1D-A422-7A0925FC0F09" Win64="yes">
+              <File Id="FoxGlossExe" Name="FoxGloss.exe" />
+              <File Id="License" Name="LICENSE" />
+              <File Id="Readme" Name="README.md" />
+              <File Id="ReadmeZh" Name="README.zh-CN.md" />
+              <Shortcut Id="StartMenu" Name="FoxGloss" Directory="ProgramMenuFolder" Target="[#FoxGlossExe]"
+                        WorkingDirectory="INSTALLFOLDER" Icon="FoxGloss.exe" />
+              <RegistryValue Root="HKCU" Key="Software\FoxDenLab\FoxGloss" Name="MsiInstallLocation"
+                             Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+              <RemoveFolder Id="RemoveApp" On="uninstall" />
+              <RemoveFolder Id="RemovePrograms" Directory="ProgramsRoot" On="uninstall" />
+            </Component>
+            <Directory Id="NoticesDir" Name="licenses">
+              <Component Id="Notices" Guid="0A3343C7-F2DA-470F-9E1D-9EC317EEFC73" Win64="yes">
+                <File Id="Onnx" Name="ONNX-Runtime-LICENSE.txt" />
+                <File Id="Ocr" Name="PP-OCRv5-OAR-OCR-Apache-2.0.txt" />
+                <File Id="Unicode" Name="Unicode-3.0.txt" />
+                <?ifdef Offline ?>
+                <File Id="OnnxNotices" Name="ThirdPartyNotices.txt" />
+                <?endif?>
+                <RegistryValue Root="HKCU" Key="Software\FoxDenLab\FoxGloss" Name="Notices"
+                               Type="integer" Value="1" KeyPath="yes" />
+                <RemoveFolder Id="RemoveNotices" On="uninstall" />
+              </Component>
+              <Directory Id="UiNoticesDir" Name="FoxUI-nsh">
+                <Component Id="UiNotices" Guid="CAE515E6-E9B2-47DA-A2DF-F2FFB927D61C" Win64="yes">
+                  <File Id="UiLicense" Name="LICENSE" />
+                  <File Id="Gpl" Name="GPL-3.0.txt" />
+                  <File Id="Plex" Name="IBMPlexSansSC-LICENSE.txt" />
+                  <File Id="Mono" Name="DepartureMono-LICENSE.txt" />
+                  <File Id="Icons" Name="GoogleMaterialIconsOutlined-LICENSE.txt" />
+                  <RegistryValue Root="HKCU" Key="Software\FoxDenLab\FoxGloss" Name="UiNotices"
+                                 Type="integer" Value="1" KeyPath="yes" />
+                  <RemoveFolder Id="RemoveUiNotices" On="uninstall" />
+                </Component>
+              </Directory>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Complete" Title="FoxGloss" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="Notices" />
+      <ComponentRef Id="UiNotices" />
+    </Feature>
+
+    <!-- NSH writes the quoted path only when the user enables launch at login. -->
+    <Property Id="LOGINCOMMAND">
+      <RegistrySearch Id="CheckLogin" Root="HKCU" Win64="yes" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="FoxGloss.Desktop" />
+    </Property>
+    <SetProperty Id="OwnCommand" Value="&quot;[INSTALLFOLDER]FoxGloss.exe&quot;" After="CostFinalize" Sequence="execute" />
+    <CustomAction Id="RemoveLogin" Directory="System64Folder" Execute="deferred" Impersonate="yes" Return="ignore"
+                  ExeCommand="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v FoxGloss.Desktop /f" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveLogin" Before="InstallFinalize">
+        REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND LOGINCOMMAND ~= OwnCommand
+      </Custom>
+    </InstallExecuteSequence>
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+  </Product>
+</Wix>

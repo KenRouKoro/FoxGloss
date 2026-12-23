@@ -10,9 +10,9 @@ foxgloss-capture = { path = "../foxgloss-capture" }
 foxgloss-llm = { path = "../foxgloss-llm" }
 foxgloss-ocr = { path = "../foxgloss-ocr", features = ["paddle-onnx"] }
 foxgloss-overlay = { path = "../foxgloss-overlay" }
-foxui-nsh = { path = "../../../FoxUI-nsh" }
+foxui-nsh = { path = "../../../FoxUI-nsh", default-features = false }
 nsh-core = "=0.9.0"
-nsh-base = "=0.9.0"
+nsh-base = { version = "=0.9.0", default-features = false }
 async-trait = "0.1"
 log = "0.4"
 serde_json.workspace = true

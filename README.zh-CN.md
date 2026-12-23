@@ -28,6 +28,20 @@
   - MSVC 构建工具与 Windows SDK（用于在 `windows-msvc` 目标上通过 `rc.exe` 嵌入程序图标）
   - 同级目录下的 [FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh) 仓库（路径 `../FoxUI-nsh`）
 
+## Windows 安装包
+
+从成功的 [Windows 构建](https://github.com/KenRouKoro/FoxGloss/actions/workflows/windows.yml) 中任选一种 x64 包。可用 `Get-FileHash` 计算文件的 SHA-256，与同一批次的 `-SHA256SUMS.txt` 核对。
+
+| 文件 | 用法 |
+| --- | --- |
+| `.zip` | 完整解压后运行 `FoxGloss.exe`。 |
+| `.msi` | 使用 Windows Installer 安装，静默安装命令为 `msiexec /i "安装包.msi" /qn`。 |
+| `-setup.exe` | 按 NSIS 向导安装，添加 `/S` 可静默安装。 |
+
+两种安装器都只为当前用户安装，安装目录为 `%LOCALAPPDATA%\Programs\FoxGloss`，并创建开始菜单快捷方式。升级前请先从托盘退出 FoxGloss，再运行同一格式的新版安装包。切换格式前需先卸载原版本。卸载保留设置、凭据和已下载的 OCR 模型。
+
+普通版在点击**安装 PP-OCRv5** 后才下载资源。文件名带 `-offline` 的版本内嵌了模型安装包和 CPU 运行库，断网时也可使用同一个按钮安装。
+
 ## 快速开始
 
 1. 启动 `foxgloss-app.exe`（或发行包中的 `FoxGloss.exe`），程序会常驻系统托盘。
@@ -82,6 +96,10 @@ Windows Media OCR 无需额外下载即可使用。如需启用离线 **PaddleOC
    - `pp-ocrv5_mobile_rec.onnx`
    - `ppocrv5_dict.txt`
 
+要缩短首次识别的等待时间，可在 PaddleOCR 配置中打开**启动时预加载模型**并保存。应用启动或 OCR 设置生效后，会在后台为已启用的来源加载检测和识别模型，开关下方显示进度和结果。预加载默认关闭，开启会提前占用内存或显存。关闭并保存后，当前会话将释放，下次识别时再加载。两种模式都会复用已加载的会话。
+
+**使用 DirectML 加速**需要支持 DirectML 的 ONNX Runtime 及其依赖。内置安装器提供 CPU 运行库。请在启动前用 `ORT_DYLIB_PATH` 指定兼容的 DLL，更换运行库后需重启应用。
+
 ONNX Runtime 查找顺序：
 
 1. 通过 `ORT_DYLIB_PATH` 指定的路径，或程序同目录下的运行库。
@@ -123,6 +141,19 @@ cargo build --release --locked
 在 Windows MSVC 目标下，构建脚本会读取 `../FoxUI-nsh/assets/FoxDenLab.svg` 与冰川配色生成多尺寸程序图标（`16`–`256` px），并通过 `rc.exe` 链接到可执行文件中。
 
 如需在构建时将 PP-OCRv5 Mobile 与 ONNX Runtime 离线包直接嵌入程序，可在运行 `cargo build` 前设置环境变量 `FOXGLOSS_PADDLE_BUNDLE` 指向离线包路径。
+
+### 生成 Windows 安装包
+
+在 Windows x64 上使用 PowerShell 7 执行下列命令。脚本每种版本只编译一次应用，下载并校验便携版 WiX 和 NSIS，将 ZIP、MSI、NSIS 安装包和校验文件写入 `dist/packages`。
+
+```powershell
+./ci/New-WindowsPackages.ps1
+./ci/New-WindowsPackages.ps1 -BundleOcr
+```
+
+第一条生成普通版，第二条生成 OCR 离线版。若自行设置 `FOXGLOSS_PADDLE_BUNDLE`，请把对应 ONNX Runtime 的 `ThirdPartyNotices.txt` 放在离线包旁边。
+
+Windows CI 并行运行测试和打包，分别缓存 Cargo 依赖。CI 会核对两种安装器与便携包的文件，验证安装冲突拦截和卸载。手动运行工作流时勾选 `bundle_ocr` 即可构建并测试离线版。
 
 ### 检查与测试
 

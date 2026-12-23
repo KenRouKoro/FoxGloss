@@ -28,6 +28,20 @@ A Windows desktop translation utility written in Rust and built on [FoxUI-nsh](h
   - MSVC build tools and Windows SDK (for `rc.exe` icon embedding on `windows-msvc` targets)
   - Sibling checkout of [FoxUI-nsh](https://github.com/KenRouKoro/FoxUI-nsh) at `../FoxUI-nsh`
 
+## Windows packages
+
+Choose one x64 package from a successful [Windows build](https://github.com/KenRouKoro/FoxGloss/actions/workflows/windows.yml). Check its SHA-256 against the matching `-SHA256SUMS.txt` with `Get-FileHash`.
+
+| Package | How to use it |
+| --- | --- |
+| `.zip` | Extract the entire folder and run `FoxGloss.exe`. |
+| `.msi` | Run Windows Installer or use `msiexec /i "package.msi" /qn` for silent installation. |
+| `-setup.exe` | Run the NSIS setup wizard or pass `/S` for silent installation. |
+
+Both installers add a Start menu shortcut and install for the current user in `%LOCALAPPDATA%\Programs\FoxGloss`. Exit FoxGloss from the tray before upgrading. Use the same installer format for upgrades. To switch formats, uninstall the existing copy first. Uninstalling preserves settings, credentials and downloaded OCR models.
+
+Standard packages download OCR assets only when you click **Install PP-OCRv5**. Packages marked `-offline` contain the model installer and CPU runtime, so the same button works without a network connection.
+
 ## Getting Started
 
 1. Launch `foxgloss-app.exe` (or `FoxGloss.exe` in packaged builds). The app starts minimized to the system tray.
@@ -82,6 +96,10 @@ Windows Media OCR works without additional downloads. To enable offline **Paddle
    - `pp-ocrv5_mobile_rec.onnx`
    - `ppocrv5_dict.txt`
 
+For faster first recognition, enable **Preload models at startup** in the PaddleOCR profile and save. Enabled sources load the detector and recognizer in the background at startup and when OCR settings are applied. The status appears under the switch. Preloading is off by default and consumes RAM or GPU memory. Turn it off and save to release the current sessions and return to loading on first use. Subsequent screenshots reuse the sessions either way.
+
+**Use DirectML acceleration** requires a DirectML-enabled ONNX Runtime and its dependencies. The built-in installer supplies the CPU runtime. Set `ORT_DYLIB_PATH` to the compatible DLL before starting FoxGloss and restart the app after changing runtimes.
+
 ONNX Runtime lookup order:
 
 1. Custom runtime path from `ORT_DYLIB_PATH` or next to the executable.
@@ -123,6 +141,19 @@ cargo build --release --locked
 The Windows MSVC build script automatically renders a multi-size application icon (`16`–`256` px) from `../FoxUI-nsh/assets/FoxDenLab.svg` using the Glacier theme and links it via `rc.exe`.
 
 To embed the PP-OCRv5 Mobile and ONNX Runtime archive directly into the binary during build, set `FOXGLOSS_PADDLE_BUNDLE` to the archive path before running `cargo build`.
+
+### Building Windows packages
+
+Run these commands in PowerShell 7 on Windows x64. The script builds the application once per variant, verifies the portable WiX and NSIS tools, and writes the ZIP, MSI, NSIS installer and checksums to `dist/packages`.
+
+```powershell
+./ci/New-WindowsPackages.ps1
+./ci/New-WindowsPackages.ps1 -BundleOcr
+```
+
+Run the first command for the standard build and the second for offline OCR. If you supply your own `FOXGLOSS_PADDLE_BUNDLE`, place the corresponding ONNX Runtime `ThirdPartyNotices.txt` alongside it.
+
+Windows CI runs tests and packaging in parallel with separate Cargo dependency caches. It verifies both installers against the ZIP, checks that they block conflicting installations and tests removal. Choose **Run workflow** and enable `bundle_ocr` to build and test offline OCR.
 
 ### Running Checks and Tests
 
