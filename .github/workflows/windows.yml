@@ -73,12 +73,18 @@ jobs:
           "FOXGLOSS_PADDLE_BUNDLE=$dir/paddle-bundle.zip" >> $env:GITHUB_ENV
           "FOXGLOSS_PADDLE_MODEL_DIR=$dir/models" >> $env:GITHUB_ENV
 
+      # A fresh runner can report clipboard sequence 0 before its first update.
+      # Only touch the disposable VM's clipboard, never a self-hosted desktop.
+      - name: Initialize the Windows clipboard for the watcher test
+        if: matrix.task == 'tests' && runner.environment == 'github-hosted'
+        run: Set-Clipboard -Value 'FoxGloss CI'
+
       # Compile every test. Physical displays and Windows OCR language packs
       # are machine-specific, so only exercise those on a real desktop.
       - name: Run workspace tests
         if: matrix.task == 'tests'
         run: >-
-          cargo test --locked --workspace --
+          cargo test --locked --workspace --no-fail-fast --
           --skip tests::windows::enumerates_physical_monitors_cursor_and_foreground_window
           --skip tests::windows::real_capture_matches_monitor_and_desktop_dimensions
           --skip media_reads_printed_text_and_word_rectangles
