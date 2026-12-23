@@ -1419,11 +1419,16 @@ fn early_blur_is_rechecked_after_150_ms() -> Test {
     app.pause_clock()?;
     tray_event(app, menu(app.screen(), "快译").id);
     app.wait_for("id:original")?;
+    // The first rendered batch can arrive before the engine polls the
+    // window's timeout task. Flush it while the manual clock is still paused.
+    app.run_for(Duration::ZERO)?;
     assert!(app.window_state("quick_translate")?.unwrap().focused);
     tray_event(app, menu(app.screen(), "设置").id);
-    app.run_for(Duration::from_millis(149))?;
+    app.run_for(Duration::ZERO)?;
     assert!(!app.window_state("quick_translate")?.unwrap().focused);
     assert!(app.window_state("settings")?.unwrap().focused);
+    app.run_for(Duration::from_millis(149))?;
+    assert!(app.window_state("quick_translate")?.is_some());
     app.run_for(Duration::from_millis(1))?;
     assert!(app.window_state("quick_translate")?.is_none());
     assert!(app.window_state("settings")?.is_some());
