@@ -10,6 +10,10 @@ on:
         description: Embed PP-OCRv5 Mobile models for offline installation
         type: boolean
         default: false
+      version:
+        description: Release version override (e.g. 0.1.0-rc.3)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -95,6 +99,7 @@ jobs:
         if: matrix.task == 'packages'
         env:
           BUNDLE_OCR: ${{ inputs.bundle_ocr || false }}
+          FOXGLOSS_VERSION: ${{ inputs.version }}
         run: ./ci/New-WindowsPackages.ps1 -BundleOcr:($env:BUNDLE_OCR -eq 'true')
 
       - name: Verify checksums, installation and removal

@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [switch]$BundleOcr,
+    [string]$Version = $env:FOXGLOSS_VERSION,
     [string]$OutputDirectory = "$PSScriptRoot/../dist/packages"
 )
 
@@ -36,9 +37,23 @@ function Write-LicenseRtf([string]$Source, [string]$Target) {
 }
 
 $previousBundle = $env:FOXGLOSS_PADDLE_BUNDLE
+$previousVersion = $env:FOXGLOSS_VERSION
 $work = (New-Item -ItemType Directory -Path (Join-Path $cache ([IO.Path]::GetRandomFileName()))).FullName
 Push-Location $root
 try {
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $cargo = [IO.File]::ReadAllText("$root/Cargo.toml")
+        if ($cargo -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw 'Could not read [workspace.package].version from Cargo.toml'
+        }
+        $Version = $matches[1]
+    }
+    $Version = $Version.Trim()
+    if ($Version -notmatch '^\d+\.\d+\.\d+(-(alpha|beta|rc)\.[1-9]\d*)?$') {
+        throw "Invalid Windows Installer version: $Version"
+    }
+    $env:FOXGLOSS_VERSION = $Version
+
     $ocr = "$root/target/foxgloss-ocr"
     & "$PSScriptRoot/New-OcrBundle.ps1" -Destination $ocr -RuntimeOnly:(!$BundleOcr)
     if ($BundleOcr) { $env:FOXGLOSS_PADDLE_BUNDLE = "$ocr/paddle-bundle.zip" }
@@ -62,11 +77,9 @@ try {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
     $version = $info.ProductVersion
     $numeric = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
-    if ($version -notmatch ('^' + [regex]::Escape($numeric) + '(-(alpha|beta|rc)\.[1-9]\d*)?$') -or
-        $info.FileMajorPart -gt 255 -or $info.FileMinorPart -gt 255) {
+    if ($version -ne $Version -or $info.FileMajorPart -gt 255 -or $info.FileMinorPart -gt 255) {
         throw "Invalid Windows Installer version: $version"
     }
-    if ((Get-Content -Raw nsh.json | ConvertFrom-Json).version -ne $version) { throw 'nsh.json version differs from Cargo' }
     $name = "FoxGloss-$version-windows-x64"
     if ($offline) { $name += '-offline' }
 
@@ -120,6 +133,7 @@ try {
 } finally {
     Pop-Location
     $env:FOXGLOSS_PADDLE_BUNDLE = $previousBundle
+    $env:FOXGLOSS_VERSION = $previousVersion
     if ((Split-Path (Resolve-Path -LiteralPath $work).Path -Parent) -eq $cache) {
         Remove-Item -LiteralPath $work -Recurse -Force
     }

@@ -18,7 +18,7 @@ pub(crate) struct GitHub;
 impl GitHub {
     fn client() -> Result<reqwest::Client, String> {
         reqwest::Client::builder()
-            .user_agent(concat!("FoxGloss/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("FoxGloss/", env!("FOXGLOSS_VERSION")))
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
@@ -249,7 +249,9 @@ fn select_update(
 
 async fn check(source: &dyn ReleaseSource) -> Result<Option<Update>, String> {
     let body = source.releases().await?;
-    let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("valid Cargo version");
+    let current = Version::parse(env!("FOXGLOSS_VERSION"))
+        .or_else(|_| Version::parse(env!("CARGO_PKG_VERSION")))
+        .expect("valid base Cargo version");
     select_update(
         &body,
         &current,

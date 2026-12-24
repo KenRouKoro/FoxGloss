@@ -153,7 +153,7 @@ fn navigation(
             },
         ))
         .child(
-            fox::surface_motion(fox::kicker(concat!("v", env!("CARGO_PKG_VERSION"))).m_3())
+            fox::surface_motion(fox::kicker(env!("FOXGLOSS_DISPLAY_VERSION")).m_3())
                 .opacity(move || if collapsed.get() { 0_f32 } else { 1. }),
         )
 }
@@ -370,7 +370,7 @@ fn about(app: AppStore) -> fox::Flex {
                             fox::space()
                                 .size(fox::SpaceSize::Small)
                                 .child(fox::label("FoxGloss").font_weight(FontWeight::SEMIBOLD))
-                                .child(fox::sub(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .child(fox::sub(env!("FOXGLOSS_DISPLAY_VERSION"))
                                     .font_family(fox::MONO)),
                         )
                         .child(fox::sub(app.text_fn(
