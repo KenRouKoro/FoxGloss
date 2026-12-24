@@ -44,6 +44,7 @@ struct Device {
     warms: AtomicUsize,
     preloads: Mutex<Vec<String>>,
     preload_failure: Mutex<Option<OcrError>>,
+    model_state: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     next_selection: Mutex<Option<SelectionOutcome>>,
     next_reply: Mutex<Option<Result<String, LlmError>>>,
     pause_thinking: Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -150,6 +151,12 @@ impl TranslationEngine for Device {
 
 #[async_trait]
 impl Recognizer for Device {
+    fn model_loaded(&self, _source: &str) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let (send, recv) = tokio::sync::watch::channel(false);
+        *self.model_state.lock().unwrap() = Some(send);
+        Some(recv)
+    }
+
     fn preload(&self, source: &str) -> Result<(), OcrError> {
         self.preloads.lock().unwrap().push(source.into());
         self.preload_failure
@@ -2335,6 +2342,186 @@ fn english_failure_messages_fit_beside_save_and_follow_language_changes() -> Tes
 }
 
 #[test]
+fn paddle_performance_edits_are_per_source_and_reset_without_changing_the_device() -> Test {
+    use foxgloss_core::ocr::{OcrProviderConfig, PaddlePerformance};
+    let mut config = configured();
+    config.theme.appearance = ThemeAppearance::Dark;
+    config.ocr.profiles.swap(0, 1);
+    let mut extra = config.ocr.profiles[0].clone();
+    extra.id = "paddle-2".into();
+    extra.name = "Other Paddle".into();
+    config.ocr.profiles.push(extra.clone());
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-3")?;
+    app.press("id:tab-3")?;
+    app.wait_for("id:paddle-preset-balanced")?;
+    assert!(!app.shows("自定义"));
+    assert!(!app.shows("每批文字框数"));
+    app.press("id:paddle-preset-high")?;
+    app.wait_until("high performance summary", Duration::from_secs(2), |screen| {
+        screen
+            .texts()
+            .into_iter()
+            .any(|t| t.contains("按当前设备配置（") && t.contains("常驻内存"))
+    })?;
+    app.press("id:paddle-preset-low")?;
+    app.wait_for("减小批量并更快释放模型，适合内存或显存紧张的设备。")?;
+    app.press("id:paddle-advanced-toggle")?;
+    app.wait_for("30 秒")?;
+    assert!(!app.screen().enabled("id:paddle-arena")?);
+    app.press("id:paddle-preset-balanced")?;
+    app.wait_for("自动（4）")?;
+    app.wait_for("2 分钟")?;
+    assert!(!app.screen().enabled("id:paddle-arena")?);
+    app.press("使用 DirectML 加速")?;
+    app.wait_for("自动（8）")?;
+    app.wait_for("自动（2）")?;
+    app.press("id:paddle-preload")?;
+    app.press("id:paddle-arena")?;
+    app.press("label:每批文字框数")?;
+    app.press("4")?;
+    app.wait_for("id:paddle-custom-badge")?;
+    app.press("label:ONNX 线程数")?;
+    app.press("6")?;
+    app.press("label:空闲后释放模型")?;
+    app.press("从不释放")?;
+    app.press("使用 DirectML 加速")?;
+    assert!(!app.screen().enabled("id:paddle-arena")?);
+    app.press("使用 DirectML 加速")?;
+    app.press("label:OCR 配置")?;
+    app.press("Other Paddle")?;
+    app.wait_for("兼顾识别速度与资源占用，空闲 2 分钟后释放模型。")?;
+    assert!(!app.shows("每批文字框数"));
+    app.press("label:OCR 配置")?;
+    app.press("PaddleOCR ONNX")?;
+    app.wait_for("id:paddle-custom-badge")?;
+    app.press("id:paddle-advanced-toggle")?;
+    app.wait_for("从不释放")?;
+    assert!(s.device.preloads.lock().unwrap().is_empty());
+    app.press_key("ctrl+s")?;
+    app.wait_for("模型已预加载")?;
+    let saved = AppConfig::load(s.dir.path().join("config.json")).unwrap();
+    assert_eq!(saved.ocr.profiles[2], extra);
+    let OcrProviderConfig::PaddleOcrOnnx {
+        use_directml: true,
+        preload: true,
+        performance,
+        ..
+    } = saved.ocr.profiles[0].provider
+    else {
+        panic!("missing saved settings")
+    };
+    assert_eq!(
+        performance,
+        PaddlePerformance {
+            threads: Some(6),
+            region_batch_size: Some(4),
+            directml_memory_arena: false,
+            idle_timeout_secs: 0,
+        }
+    );
+    app.press("id:paddle-preset-balanced")?;
+    app.wait_for("自动（8）")?;
+    app.wait_for("自动（2）")?;
+    app.wait_for("2 分钟")?;
+    assert!(!app.shows("自定义"));
+    assert!(!app.shows("模型已预加载"));
+    app.press("id:save")?;
+    app.wait_for("模型已预加载")?;
+    let saved = s.config();
+    assert!(matches!(&saved.ocr.profiles[0].provider,
+        OcrProviderConfig::PaddleOcrOnnx { model_dir, use_directml:true, preload:true, performance }
+            if model_dir == "models/pp-ocrv5" && *performance == PaddlePerformance::default()
+    ));
+    Ok(())
+}
+
+#[test]
+fn paddle_keyboard_selects_a_timeout_and_returns_to_automatic_batching() -> Test {
+    let mut config = configured();
+    config.ocr.profiles.swap(0, 1);
+    config.theme.appearance = ThemeAppearance::Light;
+    config.theme.reduce_motion = true;
+    let mut s = Session::start_on(config, OpenSettings, Os::Linux)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-3")?;
+    app.press("id:tab-3")?;
+    app.press("id:paddle-advanced-toggle")?;
+    app.press("label:每批文字框数")?;
+    app.press_key("end")?;
+    app.press_key("enter")?;
+    app.wait_for("64")?;
+    app.press("label:每批文字框数")?;
+    app.press_key("home")?;
+    app.press_key("enter")?;
+    app.wait_for("自动（4）")?;
+    app.press("label:空闲后释放模型")?;
+    app.press_key("home")?;
+    app.press_key("down")?;
+    app.press_key("enter")?;
+    app.wait_for("30 秒")?;
+    app.press_key("ctrl+s")?;
+    app.wait_for("已保存")?;
+    let saved = s.config();
+    let foxgloss_core::ocr::OcrProviderConfig::PaddleOcrOnnx { performance, .. } =
+        saved.ocr.profiles[0].provider
+    else {
+        panic!("missing Paddle profile")
+    };
+    assert_eq!(performance.idle_timeout_secs, 30);
+    assert_eq!(performance.region_batch_size, None);
+    Ok(())
+}
+
+#[test]
+fn paddle_residency_follows_reloads_and_ignores_the_previous_registry() -> Test {
+    use foxgloss_core::ocr::OcrProviderConfig;
+    let mut config = configured();
+    config.ocr.profiles.swap(0, 1);
+    let OcrProviderConfig::PaddleOcrOnnx { performance, .. } = &mut config.ocr.profiles[0].provider
+    else {
+        panic!("missing PaddleOCR profile")
+    };
+    performance.threads = Some(3);
+    performance.idle_timeout_secs = 75;
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-3")?;
+    app.press("id:tab-3")?;
+    app.wait_for("id:paddle-custom-badge")?;
+    app.press("id:paddle-advanced-toggle")?;
+    app.wait_for("3")?;
+    app.wait_for("75 秒")?;
+    let state = || s.device.model_state.lock().unwrap().clone().unwrap();
+    let old = state();
+    old.send_replace(true);
+    app.wait_for("模型已加载")?;
+    let released = "空闲模型已释放，下次识别时重新加载。";
+    old.send_replace(false);
+    app.wait_for(released)?;
+    app.press("id:paddle-preload")?;
+    app.press("id:save")?;
+    app.wait_for("模型已预加载")?;
+    let current = state();
+    old.send_replace(true);
+    old.send_replace(false);
+    app.wait_until(
+        "previous subscription closed",
+        Duration::from_secs(2),
+        |_| old.receiver_count() == 0,
+    )?;
+    assert!(app.shows("模型已预加载"));
+    assert_eq!(old.receiver_count(), 0);
+    current.send_replace(false);
+    app.wait_for(released)?;
+    current.send_replace(true);
+    app.wait_for("模型已加载")?;
+    assert_eq!(s.device.preloads.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn paddle_preload_respects_saved_settings_and_skips_disabled_sources() -> Test {
     use foxgloss_core::ocr::{OcrProviderConfig, OcrUnavailableReason};
     let mut config = configured();
@@ -2434,6 +2621,107 @@ fn paddle_preload_controls_fit_all_languages_at_minimum_width() -> Test {
         app.wait_for(ready)?;
         assert_text_fits(app, caption);
         assert_text_fits(app, ready);
+        let labels = match lang {
+            UiLanguage::ZhCn => [
+                "性能与内存",
+                "高性能",
+                "平衡",
+                "低显存",
+                "高级设置",
+                "每批文字框数",
+                "ONNX 线程数",
+                "空闲后释放模型",
+                "复用 DirectML 显存缓冲池",
+            ],
+            UiLanguage::En => [
+                "Performance and memory",
+                "Performance",
+                "Balanced",
+                "Low memory",
+                "Advanced settings",
+                "Text boxes per batch",
+                "ONNX threads",
+                "Unload when idle",
+                "Reuse DirectML GPU buffers",
+            ],
+            UiLanguage::Ja => [
+                "パフォーマンスとメモリ",
+                "高速",
+                "バランス",
+                "低メモリ",
+                "詳細設定",
+                "バッチ内の文字領域数",
+                "ONNX スレッド数",
+                "待機時のモデル解放",
+                "DirectML の GPU バッファーを再利用",
+            ],
+            UiLanguage::Ko => [
+                "성능 및 메모리",
+                "고성능",
+                "균형",
+                "저메모리",
+                "고급 설정",
+                "배치당 텍스트 영역 수",
+                "ONNX 스레드 수",
+                "유휴 시 모델 해제",
+                "DirectML GPU 버퍼 재사용",
+            ],
+            UiLanguage::KoKp => [
+                "성능과 기억기",
+                "고성능",
+                "균형",
+                "저기억기",
+                "고급설정",
+                "회당 문자구역수",
+                "ONNX 실줄기수",
+                "유휴시 모형 해제",
+                "DirectML GPU 완충기 재리용",
+            ],
+            UiLanguage::Ru => [
+                "Скорость и память",
+                "Скорость",
+                "Баланс",
+                "Мало памяти",
+                "Дополнительно",
+                "Блоков в пакете",
+                "Потоки ONNX",
+                "Выгрузка при простое",
+                "Повторно использовать буферы DirectML",
+            ],
+            UiLanguage::System => unreachable!(),
+        };
+        for label in &labels[..5] {
+            assert_text_fits(app, label);
+        }
+        assert!(!app.shows(labels[5]));
+        app.press("id:paddle-advanced-toggle")?;
+        app.wait_for(labels[5])?;
+        for label in &labels[5..] {
+            assert_text_fits(app, label);
+        }
+        let bounds = |name: &str| {
+            app.screen()
+                .layout(&format!("label:{name}"))
+                .unwrap()
+                .unwrap()
+                .bounds
+        };
+        let batch = bounds(labels[5]);
+        let threads = bounds(labels[6]);
+        let idle = bounds(labels[7]);
+        assert_eq!(batch.origin.y, threads.origin.y);
+        assert!(idle.origin.y > threads.origin.y);
+        assert!(batch.origin.x + batch.size.width <= threads.origin.x);
+        assert!(idle.origin.x + idle.size.width <= px(680.));
+        app.set_viewport(size(px(1120.), px(800.)))?;
+        let wide = |name: &str| {
+            app.screen()
+                .layout(&format!("label:{name}"))
+                .unwrap()
+                .unwrap()
+                .bounds
+        };
+        assert_eq!(wide(labels[5]).origin.y, wide(labels[7]).origin.y);
         assert_eq!(*s.device.preloads.lock().unwrap(), ["paddle_ocr_onnx"]);
     }
     Ok(())
@@ -2456,7 +2744,7 @@ fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Tes
         model_dir: dir.path().display().to_string(),
         use_directml: false,
         preload: true,
-        threads: None,
+        performance: Default::default(),
     };
     // Even a non-bundled build fails locally before it can download anything.
     let existing = dir.path().join(PADDLE_MODEL_FILES[0]);

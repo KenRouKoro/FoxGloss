@@ -16,7 +16,7 @@ h2 = "0.4"
 png = "0.18"
 reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "multipart", "rustls-tls-native-roots"] }
 serde_json_path = { version = "0.7", default-features = false }
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7"
 image = { version = "0.25", optional = true, default-features = false }
 oar-ocr = { version = "0.12", optional = true, default-features = false, features = ["directml"] }
@@ -31,6 +31,7 @@ log = "0.4"
 windows = { version = "0.62", features = [
     "ApplicationModel", "Globalization", "Graphics_Imaging", "Media_Ocr",
     "Management_Deployment", "Storage_Streams",
+    "Win32_Graphics_Dxgi", "Win32_System_SystemInformation",
 ] }
 
 [dev-dependencies]

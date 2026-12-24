@@ -108,6 +108,10 @@ impl OcrRegistry {
         self.provider(id)?.preload()
     }
 
+    pub fn model_loaded(&self, id: &str) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.provider(id).ok()?.model_loaded()
+    }
+
     /// 仅调用指定源。
     pub async fn recognize_with(
         &self,
@@ -154,9 +158,17 @@ fn build(
         OcrProviderConfig::PaddleOcrOnnx {
             model_dir,
             use_directml,
-            threads,
+            performance,
             ..
-        } => Box::new(PaddleOcrOnnx::new(id, model_dir, *use_directml, *threads)),
+        } => {
+            performance.validate()?;
+            Box::new(PaddleOcrOnnx::with_performance(
+                id,
+                model_dir,
+                *use_directml,
+                *performance,
+            ))
+        }
         OcrProviderConfig::WindowsOneOcrProbe { .. } => Box::new(WindowsOneOcrProbe::new(id)),
         OcrProviderConfig::VisionLlm {
             model_profile_id,

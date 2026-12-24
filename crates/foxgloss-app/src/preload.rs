@@ -7,6 +7,8 @@ use nsh_core::element::{SignalEquals, signal_with};
 pub(crate) enum State {
     Loading,
     Ready,
+    Loaded,
+    Released,
     Failed(OcrError),
 }
 
@@ -29,6 +31,32 @@ impl Preload {
             queue: stored(Arc::default()),
         }
     }
+
+    // The receiver doesn't hold a reference to the registry or the ONNX sessions.
+    async fn observe(
+        self,
+        id: String,
+        mut loaded: tokio::sync::watch::Receiver<bool>,
+        cancel: CancellationToken,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = loaded.changed() => if result.is_err() { return },
+            }
+            let resident = *loaded.borrow_and_update();
+            self.states.update(|states| {
+                // The preload job owns its success/error message. After eviction
+                // the next load comes from recognition, even if preload is on.
+                if !resident {
+                    states.insert(id.clone(), State::Released);
+                } else if !matches!(states.get(&id), Some(State::Loading | State::Ready)) {
+                    states.insert(id.clone(), State::Loaded);
+                }
+            });
+        }
+    }
 }
 
 impl AppStore {
@@ -37,23 +65,30 @@ impl AppStore {
     pub(crate) fn preload_ocr(self) {
         let cancel = CancellationToken::new();
         self.preload.task.replace(cancel.clone()).cancel();
-        let ids = self.config.with_untracked(|config| {
-            config
-                .ocr
-                .profiles
-                .iter()
-                .filter(|p| {
-                    p.enabled
-                        && matches!(
-                            p.provider,
-                            OcrProviderConfig::PaddleOcrOnnx { preload: true, .. }
-                        )
-                })
-                .map(|p| p.id.clone())
-                .collect::<Vec<_>>()
-        });
         let states = self.preload.states;
-        states.set(ids.iter().map(|id| (id.clone(), State::Loading)).collect());
+        let mut ids = Vec::new();
+        let mut initial = BTreeMap::new();
+        self.config.with_untracked(|config| {
+            for profile in config.ocr.profiles.iter().filter(|p| p.enabled) {
+                let OcrProviderConfig::PaddleOcrOnnx { preload, .. } = profile.provider else {
+                    continue;
+                };
+                let id = profile.id.clone();
+                if preload {
+                    ids.push(id.clone());
+                    initial.insert(id.clone(), State::Loading);
+                }
+                let Some(loaded) = self.engines.with(|e| e.ocr.model_loaded(&id)) else {
+                    continue;
+                };
+                if !preload && *loaded.borrow() {
+                    initial.insert(id.clone(), State::Loaded);
+                }
+                self.owner
+                    .run(|| spawn(self.preload.observe(id, loaded, cancel.clone())));
+            }
+        });
+        states.set(initial);
         if ids.is_empty() {
             return;
         }
@@ -90,7 +125,9 @@ impl AppStore {
                         Err(e) => State::Failed(OcrError::RecognitionFailed(e.to_string())),
                     };
                     states.update(|s| {
-                        s.insert(id, state);
+                        if matches!(s.get(&id), Some(State::Loading)) {
+                            s.insert(id, state);
+                        }
                     });
                 }
             })

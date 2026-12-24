@@ -97,7 +97,12 @@ fn all_ocr_providers_have_distinct_kind_tags() {
                 model_dir: "models".into(),
                 use_directml: true,
                 preload: true,
-                threads: Some(2),
+                performance: crate::ocr::PaddlePerformance {
+                    threads: Some(2),
+                    region_batch_size: Some(4),
+                    directml_memory_arena: false,
+                    idle_timeout_secs: 0,
+                },
             },
         ),
         (

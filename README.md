@@ -84,7 +84,7 @@ The Settings window is organized into five sections:
 - **General and shortcuts:** UI language, launch at startup, appearance, palette, frame style, reduced motion, target language, clipboard watch / double-copy interval, auto-copy OCR text, and global keybindings.
 - **Models and transport:** Provider selection, HTTP/WebSocket endpoints, transport mode, HTTP/2 and proxy settings, reasoning mode/wire style, upstream model search, fallback models, and per-model connection tests.
 - **Translation agent:** Model binding, prompt templates, glossaries, reasoning overrides, and batching limits (`max_items_per_chunk`, `max_chars_per_chunk`, `max_concurrency`).
-- **OCR engines:** Default source, fallback chain order, Windows Media OCR language selection, PaddleOCR ONNX model directory / DirectML / thread settings and PP-OCRv5 installer, Vision LLM OCR, and Generic HTTP OCR with JSONPath extractors.
+- **OCR engines:** Default source, fallback chain order, Windows Media OCR language selection, PaddleOCR ONNX installation and performance settings, Vision LLM OCR, and Generic HTTP OCR with JSONPath extractors.
 - **About and licenses:** Application logo, version information, and license links.
 
 Use **Save settings** or `Ctrl+S` to validate and save all drafts across tabs.
@@ -102,7 +102,24 @@ Windows Media OCR works without additional downloads. To enable offline **Paddle
    - `pp-ocrv5_mobile_rec.onnx`
    - `ppocrv5_dict.txt`
 
-For faster first recognition, enable **Preload models at startup** in the PaddleOCR profile and save. Enabled sources load the detector and recognizer in the background at startup and when OCR settings are applied. The status appears under the switch. Preloading is off by default and consumes RAM or GPU memory. Turn it off and save to release the current sessions and return to loading on first use. Subsequent screenshots reuse the sessions either way.
+For faster first recognition, enable **Preload models at startup** in the PaddleOCR profile and save. Enabled sources load the detector and recognizer in the background at startup and when OCR settings are applied. The status under the switch shows when the models are loaded or released. Preloading is off by default and uses RAM or GPU memory when enabled.
+
+Each OCR source has its own **Performance and memory** settings with three quick presets: **Performance**, **Balanced** (default), and **Low memory**. Switching presets updates only the four options below and keeps your model folder, DirectML and preload choices. Expand **Advanced settings** to adjust individual options manually (a **Custom** indicator appears when values differ from the presets). Click **Save settings** or press Ctrl+S to apply changes. Older profiles use balanced values for missing options.
+
+| Preset | Text boxes per batch | ONNX threads | Unload when idle | Reuse DirectML GPU buffers |
+| --- | --- | --- | --- | --- |
+| Performance | Auto-tuned for this PC (12–32 on DirectML, 8–16 on CPU) | Auto-tuned for this PC (Auto on DirectML, 1–12 on CPU) | Never | On |
+| Balanced | Auto (8 on DirectML, 4 on CPU) | Auto (2 on DirectML, up to 8 on CPU) | 2 min | On |
+| Low memory | 2 | 2 | 30 sec | Off |
+
+| Setting | When to adjust |
+| --- | --- |
+| Text boxes per batch | Try 4 or 2 for dense pages. All boxes are processed in batches. GPU memory use still depends on the input. |
+| ONNX threads | CPU mode uses 4 if the system cannot report available parallelism. Manual choices persist across devices. This setting controls threads within ONNX operators. |
+| Unload when idle | The timer starts when preloading or the latest inference finishes. The next request reloads the models. Choose a longer delay or **Never** for frequent use. |
+| Reuse DirectML GPU buffers | Applies only to DirectML. Turn this off to reduce GPU memory use at the cost of slower recognition. |
+
+In `config.json`, all four fields belong to the PaddleOCR `provider` object. Use `null` for automatic `region_batch_size` (1–64) or `threads` (1–256). Set `idle_timeout_secs` to `0` to keep the models loaded or `directml_memory_arena` to `false` to disable GPU buffer reuse.
 
 **Use DirectML acceleration** requires a compatible DirectX 12 device and driver. Both Windows editions ship ONNX Runtime 1.24.4 with DirectML support and DirectML 1.15.4 next to the executable. Upgrading from RC1 reuses the existing models and leaves the old CPU DLL untouched. Keep the entire application folder together.
 

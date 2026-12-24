@@ -560,6 +560,9 @@ impl Editor {
         }
         for o in config.ocr.profiles.iter().filter(|o| o.enabled) {
             match &o.provider {
+                OcrProviderConfig::PaddleOcrOnnx { performance, .. } => {
+                    performance.validate().map_err(|e| self.app.text(e))?;
+                }
                 OcrProviderConfig::GenericHttp { .. } => {
                     foxgloss_ocr::GenericHttpOcr::new(&o.id, &o.provider, store.clone())
                         .map_err(|e| crate::i18n::detail(self.app.language(), &e))?;

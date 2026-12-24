@@ -59,6 +59,66 @@ fn windows_sources_require_windows() {
     assert!(available_recognizer_languages().is_empty());
 }
 
+#[test]
+fn invalid_paddle_limits_are_confined_to_the_bad_profile() {
+    use foxgloss_core::{config::AppConfig, ocr::OcrProviderConfig, secrets::MemorySecretStore};
+    let mut config = AppConfig::default();
+    let source = &mut config.ocr.profiles[1];
+    let OcrProviderConfig::PaddleOcrOnnx { performance, .. } = &mut source.provider else {
+        panic!("missing Paddle profile");
+    };
+    performance.region_batch_size = Some(0);
+    let registry =
+        OcrRegistry::from_config(&config, std::sync::Arc::new(MemorySecretStore::default()))
+            .unwrap();
+    assert!(matches!(
+        registry.preload("paddle_ocr_onnx"),
+        Err(OcrError::InvalidConfig(_))
+    ));
+    assert!(registry.preload("windows_media_ocr").is_ok());
+}
+
+#[cfg(all(windows, feature = "paddle-onnx"))]
+#[tokio::test]
+async fn registry_releases_idle_paddle_sessions_and_recognizes_again() {
+    use foxgloss_core::{config::AppConfig, ocr::OcrProviderConfig, secrets::MemorySecretStore};
+    let Some(dir) = std::env::var_os("FOXGLOSS_PADDLE_MODEL_DIR") else {
+        return;
+    };
+    let mut config = AppConfig::default();
+    let OcrProviderConfig::PaddleOcrOnnx {
+        model_dir,
+        performance,
+        ..
+    } = &mut config.ocr.profiles[1].provider
+    else {
+        panic!("missing Paddle profile")
+    };
+    *model_dir = dir.to_string_lossy().into_owned();
+    performance.idle_timeout_secs = 1;
+    performance.threads = Some(2);
+    performance.region_batch_size = Some(1);
+    let registry =
+        OcrRegistry::from_config(&config, std::sync::Arc::new(MemorySecretStore::default()))
+            .unwrap();
+    let id = "paddle_ocr_onnx";
+    let mut loaded = registry.model_loaded(id).unwrap();
+    assert!(!*loaded.borrow());
+    registry.preload(id).unwrap();
+    assert!(*loaded.borrow_and_update());
+    let image = printed_text("arial.ttf", "Hello World 123");
+    let opts = OcrOptions::default();
+    let read = || registry.recognize_with(id, &image, &opts, CancellationToken::new());
+    let first = read().await.unwrap();
+    assert!(first.full_text.contains("Hello"));
+    tokio::time::timeout(std::time::Duration::from_secs(10), loaded.wait_for(|v| !*v))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read().await.unwrap().full_text, first.full_text);
+    assert!(*loaded.borrow());
+}
+
 #[cfg(windows)]
 #[test]
 fn probes_the_registered_snipping_tool() {

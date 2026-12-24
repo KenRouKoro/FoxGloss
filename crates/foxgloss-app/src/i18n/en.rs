@@ -211,6 +211,46 @@ pub(super) fn get(source: &str) -> &str {
         "启动时预加载模型" => "Preload models at startup",
         "正在预加载模型…" => "Preloading models…",
         "模型已预加载" => "Models preloaded",
+        "模型已加载" => "Models loaded",
+        "空闲模型已释放，下次识别时重新加载。" => {
+            "Idle models unloaded. They will reload on the next recognition."
+        }
+        "性能与内存" => "Performance and memory",
+        "高性能" => "Performance",
+        "平衡" => "Balanced",
+        "低显存" => "Low memory",
+        "自定义" => "Custom",
+        "高级设置" => "Advanced settings",
+        "按当前设备配置（{}）：每批 {} · 线程 {} · 常驻内存" => {
+            "Tuned for this PC ({}): batch {} · threads {} · keep loaded"
+        }
+        "{} 核" => "{} cores",
+        "{} GiB 内存" => "{} GiB RAM",
+        "{} GiB 显存" => "{} GiB VRAM",
+        "{} MiB 显存" => "{} MiB VRAM",
+        "兼顾识别速度与资源占用，空闲 2 分钟后释放模型。" => {
+            "Balances speed and memory use, and unloads models after 2 minutes idle."
+        }
+        "减小批量并更快释放模型，适合内存或显存紧张的设备。" => {
+            "Uses smaller batches and unloads sooner for systems with limited RAM or GPU memory."
+        }
+        "当前为自定义设置，展开高级设置可调整。" => {
+            "Using custom values. Expand Advanced settings to adjust them."
+        }
+        "每批文字框数" => "Text boxes per batch",
+        "ONNX 线程数" => "ONNX threads",
+        "自动（{}）" => "Auto ({})",
+        "空闲后释放模型" => "Unload when idle",
+        "从不释放" => "Never",
+        "{} 秒" => "{} sec",
+        "{} 分钟" => "{} min",
+        "减小批量可降低内存占用。空闲释放后，下次识别需要重新加载模型。" => {
+            "Smaller batches use less memory. After an idle timeout, the next recognition reloads the models."
+        }
+        "复用 DirectML 显存缓冲池" => "Reuse DirectML GPU buffers",
+        "关闭缓冲池可减少显存占用，但识别会变慢。" => {
+            "Turning this off saves GPU memory but slows recognition."
+        }
         "预加载失败，{}" => "Preload failed. {}",
         "占用内存或显存，缩短首次识别的等待时间。" => {
             "Uses RAM or GPU memory to speed up the first recognition."
@@ -487,7 +527,10 @@ pub(super) fn get(source: &str) -> &str {
         "OCR 源 ID 重复，{}" => "Duplicate OCR source ID {}.",
         "未配置 OCR 源 {}" => "OCR source {} is not configured.",
         "未找到视觉模型配置 {}" => "Vision model configuration {} was not found.",
-        "ONNX 线程数必须大于零" => "The ONNX thread count must be greater than zero.",
+        "ONNX 线程数应为 1 到 256" => "Set ONNX threads to a value from 1 to 256.",
+        "每批文字框数应为 1 到 64" => {
+            "Set the number of text boxes per batch to a value from 1 to 64."
+        }
         "未启用 paddle-onnx 功能" => "This build does not include paddle-onnx.",
         "PaddleOCR 实例锁已损坏" => "The PaddleOCR instance is unavailable.",
         "PP-OCRv5 模型加载失败，{}" => "Could not load the PP-OCRv5 model. {}",

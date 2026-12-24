@@ -5,7 +5,7 @@ use tempfile::tempdir;
 
 use crate::{
     config::*,
-    ocr::OcrProviderConfig,
+    ocr::{OcrProviderConfig, PaddlePerformance},
     overlay::ScreenshotTranslateMode,
     secrets::{MemorySecretStore, SecretStore},
 };
@@ -181,6 +181,86 @@ fn initial_config_uses_local_ocr_and_keeps_clipboard_watch_off() {
         .unwrap()
         .remove("preload");
     assert_eq!(serde_json::from_value::<OcrSettings>(legacy).unwrap(), ocr);
+}
+
+#[test]
+fn paddle_legacy_profiles_use_balanced_defaults_and_keep_overrides() {
+    let defaults = PaddlePerformance::default();
+    assert_eq!(defaults.batch_size_for(false), 4);
+    assert_eq!(defaults.batch_size_for(true), 8);
+    let cpu_threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    assert_eq!(defaults.threads_for(false), cpu_threads);
+    assert_eq!(defaults.threads_for(true), 2);
+    assert!(defaults.directml_memory_arena);
+    assert_eq!(defaults.idle_timeout_secs, 120);
+    let minimal = json!({"kind":"paddle_ocr_onnx"});
+    assert_eq!(
+        serde_json::from_value::<OcrProviderConfig>(minimal).unwrap(),
+        OcrSettings::default().profiles[1].provider
+    );
+    for threads in [None, Some(3)] {
+        let legacy = json!({
+            "kind":"paddle_ocr_onnx", "model_dir":"custom", "threads":threads,
+            "preload":true, "use_directml":true
+        });
+        let provider: OcrProviderConfig = serde_json::from_value(legacy).unwrap();
+        let expected = PaddlePerformance {
+            threads,
+            ..defaults
+        };
+        assert_eq!(expected.threads_for(true), threads.unwrap_or(2));
+        assert_eq!(expected.threads_for(false), threads.unwrap_or(cpu_threads));
+        assert_eq!(
+            provider,
+            OcrProviderConfig::PaddleOcrOnnx {
+                model_dir: "custom".into(),
+                use_directml: true,
+                preload: true,
+                performance: expected,
+            }
+        );
+        let saved = serde_json::to_value(&provider).unwrap();
+        assert_eq!(saved["threads"], json!(threads));
+        assert_eq!(saved["idle_timeout_secs"], 120);
+        assert_eq!(
+            serde_json::from_value::<OcrProviderConfig>(saved).unwrap(),
+            provider
+        );
+    }
+}
+
+#[test]
+fn paddle_partial_preferences_preserve_explicit_zero_and_false() {
+    let prefs: PaddlePerformance = serde_json::from_value(json!({
+        "directml_memory_arena":false, "idle_timeout_secs":0, "region_batch_size":1
+    }))
+    .unwrap();
+    assert_eq!(prefs.batch_size_for(false), 1);
+    assert_eq!(prefs.batch_size_for(true), 1);
+    assert_eq!(prefs.threads, None);
+    assert!(!prefs.directml_memory_arena);
+    assert_eq!(prefs.idle_timeout_secs, 0);
+    assert!(prefs.validate().is_ok());
+    for n in [0, 65, usize::MAX] {
+        assert!(
+            PaddlePerformance {
+                region_batch_size: Some(n),
+                ..prefs
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    for n in [0, 257, usize::MAX] {
+        assert!(
+            PaddlePerformance {
+                threads: Some(n),
+                ..prefs
+            }
+            .validate()
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -422,4 +502,112 @@ fn ocr_json_body_accepts_secret_placeholders_and_rejects_literal_keys() {
     let contents = fs::read_to_string(path).unwrap();
     assert!(contents.contains("{{api_key}}"));
     assert!(!contents.contains("private-value"));
+}
+
+#[test]
+fn paddle_presets_round_trip_and_detect_custom_values() {
+    use crate::ocr::{PaddleHardware, PaddlePreset};
+
+    assert_eq!(PaddlePerformance::default(), PaddlePerformance::balanced());
+    let high_pc = PaddleHardware {
+        cpu_cores: 16,
+        total_ram_mib: Some(32 * 1024),
+        dedicated_vram_mib: Some(8 * 1024),
+    };
+    let mid_pc = PaddleHardware {
+        cpu_cores: 8,
+        total_ram_mib: Some(16 * 1024),
+        dedicated_vram_mib: Some(4 * 1024),
+    };
+    let low_pc = PaddleHardware {
+        cpu_cores: 4,
+        total_ram_mib: Some(8 * 1024),
+        dedicated_vram_mib: Some(2 * 1024),
+    };
+    let igpu_pc = PaddleHardware {
+        cpu_cores: 12,
+        total_ram_mib: Some(32 * 1024),
+        dedicated_vram_mib: Some(512),
+    };
+    let unknown_pc = PaddleHardware {
+        cpu_cores: 2,
+        total_ram_mib: None,
+        dedicated_vram_mib: None,
+    };
+
+    for hw in [high_pc, mid_pc, low_pc, igpu_pc, unknown_pc] {
+        for directml in [false, true] {
+            for preset in [
+                PaddlePreset::HighPerformance,
+                PaddlePreset::Balanced,
+                PaddlePreset::LowMemory,
+            ] {
+                let perf = PaddlePerformance::for_preset_on(preset, hw, directml);
+                assert_eq!(perf.validate(), Ok(()));
+                assert_eq!(perf.preset_on(hw, directml), Some(preset));
+            }
+        }
+    }
+
+    assert_eq!(
+        PaddlePerformance::high_performance_for(high_pc, true),
+        PaddlePerformance {
+            threads: None,
+            region_batch_size: Some(32),
+            directml_memory_arena: true,
+            idle_timeout_secs: 0,
+        }
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(high_pc, false),
+        PaddlePerformance {
+            threads: Some(12),
+            region_batch_size: Some(16),
+            directml_memory_arena: true,
+            idle_timeout_secs: 0,
+        }
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(mid_pc, true).region_batch_size,
+        Some(16)
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(mid_pc, false),
+        PaddlePerformance {
+            threads: Some(8),
+            region_batch_size: Some(12),
+            directml_memory_arena: true,
+            idle_timeout_secs: 0,
+        }
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(low_pc, true).region_batch_size,
+        Some(12)
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(low_pc, false),
+        PaddlePerformance {
+            threads: Some(4),
+            region_batch_size: Some(8),
+            directml_memory_arena: true,
+            idle_timeout_secs: 0,
+        }
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(igpu_pc, true).region_batch_size,
+        Some(16)
+    );
+    assert_eq!(
+        PaddlePerformance::high_performance_for(igpu_pc, false).threads,
+        Some(10)
+    );
+
+    let custom = PaddlePerformance {
+        threads: Some(6),
+        region_batch_size: Some(4),
+        directml_memory_arena: true,
+        idle_timeout_secs: 60,
+    };
+    assert_eq!(custom.preset_on(high_pc, true), None);
+    assert_eq!(custom.preset_on(high_pc, false), None);
 }

@@ -1,10 +1,12 @@
 use super::*;
 use crate::i18n::Localize;
+use foxgloss_core::ocr::{PaddleHardware, PaddlePerformance, PaddlePreset};
 use foxgloss_core::transport::HttpCompatConfig;
 use foxgloss_llm::CancellationToken;
 use foxgloss_ocr::{
     PADDLE_BUNDLED, PaddleInstallError, PaddleInstallProgress, PaddleOcrOnnx, WindowsOneOcrProbe,
-    install_paddle, paddle_runtime_present, try_available_recognizer_languages,
+    detect_paddle_hardware, install_paddle, paddle_runtime_present,
+    try_available_recognizer_languages,
 };
 use nsh_core::element::{SignalEquals, signal_with};
 use std::path::{Path, PathBuf};
@@ -271,11 +273,296 @@ fn preload_status(d: Draft) -> String {
         .with(|states| match states.get(&id).filter(|_| saved) {
             Some(State::Loading) => d.app.text("正在预加载模型…"),
             Some(State::Ready) => d.app.text("模型已预加载"),
+            Some(State::Loaded) => d.app.text("模型已加载"),
+            Some(State::Released) => d.app.text("空闲模型已释放，下次识别时重新加载。"),
             Some(State::Failed(error)) => {
                 d.app.message("预加载失败，{}", &[&d.app.describe(error)])
             }
             None => d.app.text("占用内存或显存，缩短首次识别的等待时间。"),
         })
+}
+
+// Keep numeric overrides from config.json visible alongside the sorted presets.
+fn paddle_choices(d: Draft, path: &str, presets: &[u64]) -> Vec<u64> {
+    let mut values = presets.to_vec();
+    if let Some(n) = d.get(path).as_u64()
+        && let Err(index) = values.binary_search(&n)
+    {
+        values.insert(index, n);
+    }
+    values
+}
+
+fn paddle_limit(
+    d: Draft,
+    title: &'static str,
+    path: &'static str,
+    choices: &'static [u64],
+    automatic: impl Fn() -> usize + Copy + 'static,
+) -> View {
+    fox::form(
+        d.app.text_fn(title),
+        fox::pick(
+            d.app.text_fn(title),
+            move || {
+                let label = d.app.message("自动（{}）", &[&automatic()]);
+                let mut options = vec![("null".into(), label)];
+                let values = paddle_choices(d, path, choices);
+                options.extend(values.into_iter().map(|n| (n.to_string(), n.to_string())));
+                options
+            },
+            move || d.get(path).to_string(),
+            move |v| d.put(path, v.parse::<u32>().ok()),
+        ),
+    )
+}
+
+fn idle_timeout(d: Draft) -> View {
+    const PATH: &str = "/provider/idle_timeout_secs";
+    let title = d.app.text_fn("空闲后释放模型");
+    fox::form(
+        title,
+        fox::pick(
+            title,
+            move || {
+                let mut times = paddle_choices(d, PATH, &[0, 15, 30, 60, 120, 300, 600, 1800]);
+                times.rotate_left(1); // Put “Never” last.
+                times
+                    .into_iter()
+                    .map(|t| {
+                        let label = match t {
+                            0 => d.app.text("从不释放"),
+                            t if t % 60 == 0 => d.app.message("{} 分钟", &[&(t / 60)]),
+                            _ => d.app.message("{} 秒", &[&t]),
+                        };
+                        (t.to_string(), label)
+                    })
+                    .collect()
+            },
+            move || d.get(PATH).to_string(),
+            move |v| {
+                if let Ok(t) = v.parse::<u32>() {
+                    d.put(PATH, t);
+                }
+            },
+        ),
+    )
+}
+
+fn apply_performance(d: Draft, performance: PaddlePerformance) {
+    let mut provider = d.get("/provider");
+    for (key, value) in json!(performance).as_object().unwrap() {
+        provider[key] = value.clone();
+    }
+    d.put("/provider", provider);
+}
+
+fn format_mib(mib: u64) -> (u64, bool) {
+    if mib >= 1024 {
+        ((mib + 512) / 1024, true)
+    } else {
+        (mib, false)
+    }
+}
+
+fn hardware_summary(app: AppStore, hardware: PaddleHardware, directml: bool) -> String {
+    let mut parts = Vec::new();
+    if directml {
+        if let Some(vram) = hardware.dedicated_vram_mib {
+            let (amount, is_gib) = format_mib(vram);
+            parts.push(if is_gib {
+                app.message("{} GiB 显存", &[&amount])
+            } else {
+                app.message("{} MiB 显存", &[&amount])
+            });
+        }
+    } else {
+        parts.push(app.message("{} 核", &[&hardware.cpu_cores]));
+    }
+    if let Some(ram) = hardware.total_ram_mib {
+        let (amount, is_gib) = format_mib(ram);
+        if is_gib {
+            parts.push(app.message("{} GiB 内存", &[&amount]));
+        }
+    }
+    if parts.is_empty() {
+        parts.push(app.message("{} 核", &[&hardware.cpu_cores]));
+    }
+    parts.join(" · ")
+}
+
+fn paddle_performance(d: Draft) -> View {
+    const PRESETS: [(PaddlePreset, &str, &str); 3] = [
+        (
+            PaddlePreset::HighPerformance,
+            "高性能",
+            "paddle-preset-high",
+        ),
+        (PaddlePreset::Balanced, "平衡", "paddle-preset-balanced"),
+        (PaddlePreset::LowMemory, "低显存", "paddle-preset-low"),
+    ];
+    let defaults = PaddlePerformance::default();
+    let hardware = detect_paddle_hardware();
+    let directml = move || d.get("/provider/use_directml") == true;
+    let current_preset = move || {
+        serde_json::from_value::<PaddlePerformance>(d.get("/provider"))
+            .ok()
+            .and_then(|p| p.preset_on(hardware, directml()))
+    };
+    let active_index = move || match current_preset() {
+        Some(PaddlePreset::HighPerformance) => Some(0_usize),
+        Some(PaddlePreset::Balanced) => Some(1),
+        Some(PaddlePreset::LowMemory) => Some(2),
+        None => None,
+    };
+    let advanced_open = signal(false);
+
+    // Keep one sliding highlight behind the three preset buttons, and hide it for custom values.
+    let mut preset_bar = fox::surface_motion(fox::row())
+        .gap_0()
+        .bg(|| role("segment"))
+        .child(
+            fox::surface_motion(view())
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .w(relative(1. / 3.))
+                .translate_x(move || relative(active_index().unwrap_or(1) as f32))
+                .opacity(move || if active_index().is_some() { 1_f32 } else { 0. })
+                .pointer_events(PointerEvents::None)
+                .bg(|| theme().primary),
+        );
+    for (preset, title, test_id) in PRESETS {
+        let selected = move || current_preset() == Some(preset);
+        preset_bar = preset_bar.child(
+            fox::segment_tab(d.app.text_fn(title), selected, move || {
+                apply_performance(
+                    d,
+                    PaddlePerformance::for_preset_on(preset, hardware, directml()),
+                );
+            })
+            .test_id(test_id),
+        );
+    }
+
+    let summary = move || match current_preset() {
+        Some(PaddlePreset::HighPerformance) => {
+            let dml = directml();
+            let perf = PaddlePerformance::high_performance_for(hardware, dml);
+            let batch = perf.batch_size_for(dml);
+            let threads = match perf.threads {
+                Some(n) => n.to_string(),
+                None => d.app.message("自动（{}）", &[&perf.threads_for(dml)]),
+            };
+            let spec = hardware_summary(d.app, hardware, dml);
+            d.app.message(
+                "按当前设备配置（{}）：每批 {} · 线程 {} · 常驻内存",
+                &[&spec, &batch, &threads],
+            )
+        }
+        Some(PaddlePreset::Balanced) => d
+            .app
+            .text("兼顾识别速度与资源占用，空闲 2 分钟后释放模型。"),
+        Some(PaddlePreset::LowMemory) => d
+            .app
+            .text("减小批量并更快释放模型，适合内存或显存紧张的设备。"),
+        None => d.app.text("当前为自定义设置，展开高级设置可调整。"),
+    };
+
+    let custom_badge = when(
+        move || current_preset().is_none(),
+        move || {
+            fox::sub(d.app.text_fn("自定义"))
+                .test_id("paddle-custom-badge")
+                .flex_shrink_0()
+        },
+    );
+
+    let advanced_toggle = fox::action(move || advanced_open.update(|open| *open = !*open))
+        .test_id("paddle-advanced-toggle")
+        .accessibility_label(move || Some(SharedString::from(d.app.text("高级设置"))))
+        .selected(move || advanced_open.get())
+        .w_full()
+        .px_2()
+        .justify_between()
+        .text_color(|| role("body"))
+        .hover(|s| {
+            s.bg(|| {
+                role(if fox::borderless() {
+                    "plain-hover"
+                } else {
+                    "subtle"
+                })
+            })
+            .text_color(|| role("ink"))
+        })
+        .child(
+            fox::label(d.app.text_fn("高级设置"))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1),
+        )
+        .child(fox::chevron(move || advanced_open.get(), 14.));
+
+    let advanced_panel = when(
+        move || advanced_open.get(),
+        move || {
+            fox::enter(
+                fox::column()
+                    .gap_2()
+                    .pt_2()
+                    .child(
+                        form_grid(6)
+                            .item(fox::grid_item().span_spec("3 s:2").child(paddle_limit(
+                                d,
+                                "每批文字框数",
+                                "/provider/region_batch_size",
+                                &[1, 2, 4, 8, 16, 32, 64],
+                                move || defaults.batch_size_for(directml()),
+                            )))
+                            .item(fox::grid_item().span_spec("3 s:2").child(paddle_limit(
+                                d,
+                                "ONNX 线程数",
+                                "/provider/threads",
+                                &[1, 2, 4, 6, 8, 12, 16],
+                                move || defaults.threads_for(directml()),
+                            )))
+                            .item(fox::grid_item().span_spec("3 s:2").child(idle_timeout(d))),
+                    )
+                    .child(note(d.app.text_fn(
+                        "减小批量可降低内存占用。空闲释放后，下次识别需要重新加载模型。",
+                    )))
+                    .child(
+                        d.toggle(
+                            "复用 DirectML 显存缓冲池",
+                            "/provider/directml_memory_arena",
+                        )
+                        .test_id("paddle-arena")
+                        .disabled(move || !directml()),
+                    )
+                    .child(note(
+                        d.app.text_fn("关闭缓冲池可减少显存占用，但识别会变慢。"),
+                    )),
+                180.,
+                -6.,
+            )
+        },
+    );
+
+    fox::inset_group()
+        .gap_2()
+        .child(
+            fox::space()
+                .justify(fox::Justify::SpaceBetween)
+                .nowrap()
+                .child(fox::label(d.app.text_fn("性能与内存")).font_weight(FontWeight::SEMIBOLD))
+                .child(custom_badge),
+        )
+        .child(preset_bar)
+        .child(note(summary).test_id("paddle-preset-summary"))
+        .child(fox::divider())
+        .child(advanced_toggle)
+        .child(advanced_panel)
 }
 
 fn provider(editor: Editor, d: Draft) -> View {
@@ -342,7 +629,8 @@ fn provider(editor: Editor, d: Draft) -> View {
                     .test_id("paddle-preload")
                     .disabled(move || d.get("/enabled") != true),
             )
-            .child(note(move || preload_status(d)).test_id("paddle-preload-status")),
+            .child(note(move || preload_status(d)).test_id("paddle-preload-status"))
+            .child(paddle_performance(d)),
         "vision_llm" => fox::column()
             .child(editor.model_pick(d, "/provider/model_profile_id", true))
             .child(d.optional("识别提示词", "/provider/prompt_override"))

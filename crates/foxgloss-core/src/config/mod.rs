@@ -13,7 +13,7 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::{
-    ocr::{OcrProfile, OcrProviderConfig},
+    ocr::{OcrProfile, OcrProviderConfig, PADDLE_DEFAULT_MODEL_DIR},
     overlay::ScreenshotTranslateMode,
     reasoning::{ReasoningConfig, ReasoningMode},
     translation::{BatchPolicy, GlossaryTerm},
@@ -216,10 +216,10 @@ impl Default for OcrSettings {
             name: "PaddleOCR ONNX".into(),
             enabled: true,
             provider: OcrProviderConfig::PaddleOcrOnnx {
-                model_dir: "models/pp-ocrv5".into(),
+                model_dir: PADDLE_DEFAULT_MODEL_DIR.into(),
                 use_directml: false,
                 preload: false,
-                threads: None,
+                performance: Default::default(),
             },
         };
         Self {

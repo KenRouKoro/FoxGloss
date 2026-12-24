@@ -14,6 +14,10 @@ pub trait Recognizer: Send + Sync {
     /// Run on a blocking worker, after settings have been committed.
     fn preload(&self, source: &str) -> Result<(), OcrError>;
 
+    fn model_loaded(&self, _source: &str) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
+
     async fn read(
         &self,
         source: Option<&str>,
@@ -26,6 +30,10 @@ pub trait Recognizer: Send + Sync {
 impl Recognizer for OcrRegistry {
     fn preload(&self, source: &str) -> Result<(), OcrError> {
         OcrRegistry::preload(self, source)
+    }
+
+    fn model_loaded(&self, source: &str) -> Option<tokio::sync::watch::Receiver<bool>> {
+        OcrRegistry::model_loaded(self, source)
     }
 
     async fn read(

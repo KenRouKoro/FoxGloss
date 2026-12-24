@@ -39,7 +39,7 @@ pub use media::{
     try_available_recognizer_languages,
 };
 pub use oneocr::WindowsOneOcrProbe;
-pub use paddle::{PADDLE_MODEL_FILES, PaddleModelStatus, PaddleOcrOnnx};
+pub use paddle::{PADDLE_MODEL_FILES, PaddleModelStatus, PaddleOcrOnnx, detect_paddle_hardware};
 pub use registry::{OcrRegistry, OcrSourceStatus};
 pub use vision::VisionLlmOcr;
 
@@ -51,6 +51,11 @@ pub trait OcrProvider: Send + Sync {
     /// 在阻塞线程上预加载本地模型，不发送识别请求。
     fn preload(&self) -> Result<(), OcrError> {
         Ok(())
+    }
+
+    /// 订阅本地模型的驻留状态。订阅本身不持有模型或触发加载。
+    fn model_loaded(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
     }
 
     /// 允许单次指定的语言覆盖源的默认语言。
