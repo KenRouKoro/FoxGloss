@@ -3,6 +3,7 @@ name: FoxGloss Windows build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -19,13 +20,9 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Windows ${{ matrix.task }}
+  tests:
+    name: Windows tests
     runs-on: windows-2025
-    strategy:
-      fail-fast: false
-      matrix:
-        task: [tests, packages]
     timeout-minutes: 90
     defaults:
       run:
@@ -65,12 +62,12 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: FoxGloss -> target
-          key: ${{ matrix.task }}
+          key: tests
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Prepare verified OCR assets
-        if: matrix.task == 'tests' && github.event_name == 'workflow_dispatch' && inputs.bundle_ocr
+        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ocr
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'foxgloss-ocr'
           ./ci/New-OcrBundle.ps1 -Destination $dir
@@ -81,13 +78,12 @@ jobs:
       # A fresh runner can report clipboard sequence 0 before its first update.
       # Only touch the disposable VM's clipboard, never a self-hosted desktop.
       - name: Initialize the Windows clipboard for the watcher test
-        if: matrix.task == 'tests' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         run: Set-Clipboard -Value 'FoxGloss CI'
 
       # Compile every test. Physical displays and Windows OCR language packs
       # are machine-specific, so only exercise those on a real desktop.
       - name: Run workspace tests
-        if: matrix.task == 'tests'
         run: >-
           cargo test --locked --workspace --no-fail-fast --
           --skip tests::windows::enumerates_physical_monitors_cursor_and_foreground_window
@@ -95,45 +91,157 @@ jobs:
           --skip media_reads_printed_text_and_word_rectangles
           --skip registry_uses_the_requested_language_for_this_image
 
-      - name: Build Windows packages
-        if: matrix.task == 'packages'
+  packages:
+    name: Windows packages (${{ matrix.variant }})
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && '["online","offline"]' || (github.event_name == 'workflow_dispatch' && inputs.bundle_ocr && '["offline"]' || '["online"]')) }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: FoxGloss
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Check out FoxGloss
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: FoxGloss
+          persist-credentials: false
+
+      - name: Check out FoxUI next to FoxGloss
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KenRouKoro/FoxUI-nsh
+          ref: 2fcf6873e3b44fb2794431f88898a8b590c86008
+          path: FoxUI-nsh
+          persist-credentials: false
+
+      - name: Use the workspace toolchain
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -Vv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo -V
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $toolchain = (rustup show active-toolchain).Split(' ')[0]
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: FoxGloss -> target
+          key: packages-${{ matrix.variant }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Resolve release version
+        id: version
         env:
-          BUNDLE_OCR: ${{ inputs.bundle_ocr || false }}
-          FOXGLOSS_VERSION: ${{ inputs.version }}
-        run: ./ci/New-WindowsPackages.ps1 -BundleOcr:($env:BUNDLE_OCR -eq 'true')
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          $version = $env:INPUT_VERSION
+          if ([string]::IsNullOrWhiteSpace($version) -and $env:EVENT_NAME -eq 'push' -and $env:REF.StartsWith('refs/tags/v')) {
+            $version = $env:REF_NAME.Substring(1)
+          }
+          if (-not [string]::IsNullOrWhiteSpace($version)) {
+            $version = $version.Trim()
+            if ($version -notmatch '^\d+\.\d+\.\d+(-(alpha|beta|rc)\.[1-9]\d*)?$') {
+              throw "Invalid release version: $version"
+            }
+          }
+          "value=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows packages
+        env:
+          VARIANT: ${{ matrix.variant }}
+          FOXGLOSS_VERSION: ${{ steps.version.outputs.value }}
+        run: ./ci/New-WindowsPackages.ps1 -BundleOcr:($env:VARIANT -eq 'offline')
 
       - name: Verify checksums, installation and removal
-        if: matrix.task == 'packages'
         run: ./ci/Test-WindowsPackages.ps1 -Manifest (Get-Item 'dist/packages/*-SHA256SUMS.txt').FullName
 
       - name: Upload portable ZIP
-        if: matrix.task == 'packages'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: foxgloss-${{ matrix.variant }}-zip
           path: FoxGloss/dist/packages/*.zip
           archive: false
           if-no-files-found: error
 
       - name: Upload MSI
-        if: matrix.task == 'packages'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: foxgloss-${{ matrix.variant }}-msi
           path: FoxGloss/dist/packages/*.msi
           archive: false
           if-no-files-found: error
 
       - name: Upload NSIS installer
-        if: matrix.task == 'packages'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: foxgloss-${{ matrix.variant }}-setup
           path: FoxGloss/dist/packages/*-setup.exe
           archive: false
           if-no-files-found: error
 
       - name: Upload SHA-256 checksums
-        if: matrix.task == 'packages'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: foxgloss-${{ matrix.variant }}-sha256
           path: FoxGloss/dist/packages/*-SHA256SUMS.txt
           archive: false
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [tests, packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: foxgloss-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find release-assets -type f | sort)
+          if [ "${#files[@]}" -ne 8 ]; then
+            echo "Expected 8 release assets, found ${#files[@]}" >&2
+            printf '%s\n' "${files[@]}" >&2
+            exit 1
+          fi
+          version="${TAG#v}"
+          prerelease_flag=""
+          if [[ "$version" == *-alpha.* || "$version" == *-beta.* || "$version" == *-rc.* ]]; then
+            prerelease_flag="--prerelease"
+          fi
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --repo "$REPO" \
+              --verify-tag \
+              --title "FoxGloss $TAG" \
+              --generate-notes \
+              $prerelease_flag
+          fi
