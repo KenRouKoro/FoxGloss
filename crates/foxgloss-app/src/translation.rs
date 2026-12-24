@@ -17,6 +17,14 @@ use nsh_core::element::{SignalEquals, signal_with};
 use nsh_core::prelude::*;
 use tokio::sync::mpsc;
 
+fn merged_document_text(doc: &OcrDocument) -> String {
+    if doc.lines.is_empty() {
+        foxgloss_ocr::merge_paragraphs_text(&doc.full_text)
+    } else {
+        foxgloss_ocr::merge_paragraphs(&doc.lines)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Stage {
     Idle,
@@ -45,8 +53,10 @@ pub(crate) struct Translation {
     pub show_thoughts: Signal<bool>,
     pub copied: Signal<bool>,
     pub ocr_id: Signal<String>,
+    pub merge_paragraphs: Signal<bool>,
     pub capture: Stored<Option<Arc<CaptureRegion>>>,
     pub document: Stored<Option<OcrDocument>>,
+    unmerged_source: Stored<Option<String>>,
     pub overlay: Signal<bool>,
     copy_serial: Stored<u64>,
 }
@@ -70,8 +80,10 @@ impl Translation {
             show_thoughts: signal(false),
             copied: signal(false),
             ocr_id: signal(String::new()),
+            merge_paragraphs: signal(true),
             capture: stored(None),
             document: stored(None),
+            unmerged_source: stored(None),
             overlay: signal(false),
             copy_serial: stored(0),
         }
@@ -92,6 +104,8 @@ impl Translation {
         );
         self.language.set(config.target_lang.clone());
         self.ocr_id.set(config.ocr.default_profile_id.clone());
+        self.merge_paragraphs.set(config.merge_ocr_paragraphs);
+        self.unmerged_source.replace(None);
         self.mode.set(None);
         self.overlay.set(false);
     }
@@ -267,6 +281,7 @@ impl Translation {
         self.reset();
         self.source.set(String::new());
         self.document.replace(None);
+        self.unmerged_source.replace(None);
         self.stage.set(Stage::Recognizing);
         self.status.set("正在识别文字…");
         if let Some(id) = &source {
@@ -317,11 +332,17 @@ impl Translation {
                 self.status.set("");
                 match result {
                     Ok(Ok(doc)) => {
-                        self.source.set(doc.full_text.clone());
+                        let text = if self.merge_paragraphs.get_untracked() {
+                            merged_document_text(&doc)
+                        } else {
+                            doc.full_text.clone()
+                        };
+                        self.unmerged_source.replace(Some(doc.full_text.clone()));
+                        self.source.set(text.clone());
                         self.ocr_id.set(doc.provider_id.clone());
-                        if !doc.full_text.trim().is_empty()
+                        if !text.trim().is_empty()
                             && app.config.with_untracked(|c| c.auto_copy_ocr_text)
-                            && let Err(e) = app.desktop().write_clipboard_text(&doc.full_text)
+                            && let Err(e) = app.desktop().write_clipboard_text(&text)
                         {
                             log::warn!("自动复制 OCR 原文失败，{e}");
                         }
@@ -342,6 +363,41 @@ impl Translation {
                 }
             })
         });
+    }
+
+    pub fn toggle_merge_paragraphs(self, app: AppStore) {
+        let next = !self.merge_paragraphs.get_untracked();
+        self.merge_paragraphs.set(next);
+        if let Err(e) = app.change(|c| c.merge_ocr_paragraphs = next) {
+            log::warn!("保存段落合并设置失败，{e}");
+        }
+        let current = self.source.get_untracked();
+        if current.is_empty() {
+            return;
+        }
+        let updated = if next {
+            self.unmerged_source.replace(Some(current.clone()));
+            self.document
+                .with(|doc| match doc {
+                    Some(doc) if doc.full_text == current => Some(merged_document_text(doc)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| foxgloss_ocr::merge_paragraphs_text(&current))
+        } else {
+            self.unmerged_source
+                .with(|raw| raw.clone())
+                .or_else(|| self.document.with(|doc| doc.as_ref().map(|d| d.full_text.clone())))
+                .unwrap_or_else(|| current.clone())
+        };
+        if updated != current {
+            self.source.set(updated);
+            if !self.overlay.get_untracked()
+                && self.stage.get_untracked() != Stage::Recognizing
+                && !self.source.with_untracked(|s| s.trim().is_empty())
+            {
+                self.translate(app);
+            }
+        }
     }
 
     pub fn copy(self, app: AppStore, original: bool) {

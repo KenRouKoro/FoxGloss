@@ -240,12 +240,18 @@ pub struct AppConfig {
     pub keybindings: KeybindingsConfig,
     pub clipboard_watch: ClipboardWatchConfig,
     pub auto_copy_ocr_text: bool,
+    #[serde(default = "default_true")]
+    pub merge_ocr_paragraphs: bool,
     pub screenshot_mode: ScreenshotTranslateMode,
     pub ocr: OcrSettings,
     pub model_profiles: Vec<ModelProfile>,
     pub agent_profiles: Vec<AgentProfile>,
     pub default_agent_profile_id: Option<String>,
     pub target_lang: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -258,6 +264,7 @@ impl Default for AppConfig {
             keybindings: KeybindingsConfig::default(),
             clipboard_watch: ClipboardWatchConfig::default(),
             auto_copy_ocr_text: true,
+            merge_ocr_paragraphs: true,
             screenshot_mode: ScreenshotTranslateMode::TextExtract,
             ocr: OcrSettings::default(),
             model_profiles: Vec::new(),

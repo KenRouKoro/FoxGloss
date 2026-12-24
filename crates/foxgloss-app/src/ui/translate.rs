@@ -637,6 +637,11 @@ pub(crate) fn screenshot(app: AppStore) -> View {
     let source_text = signal(px(0.));
     let caption = signal(px(18.));
     let output = signal(Bounds::<Points>::default());
+    let merge_width = computed(move || {
+        let font = format!("600 {}px \"{}\"", 13. * font_scale(), fox::SANS);
+        let label = app.text("合并段落");
+        (measure_text(&font, &label).0 + 0.26 * label.chars().count() as f32).ceil() + 24.
+    });
     let make_source = move || {
         fox::flex()
             .vertical()
@@ -645,9 +650,39 @@ pub(crate) fn screenshot(app: AppStore) -> View {
             .size_full()
             .min_h(px(0.))
             .child(
-                fox::sub(app.text_fn("原文   Ctrl+Enter 重译"))
+                view()
                     .flex_shrink_0()
-                    .on_layout(move |b: &Bounds<Points>| caption.set(b.size.height)),
+                    .on_layout(move |b: &Bounds<Points>| caption.set(b.size.height))
+                    .child(
+                        fox::space()
+                            .size(fox::SpaceSize::Small)
+                            .nowrap()
+                            .items_center()
+                            .child(
+                                fox::sub(app.text_fn("原文   Ctrl+Enter 重译"))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .number_of_lines(1),
+                            )
+                            .child(
+                                view()
+                                    .flex_shrink_0()
+                                    .w(move || px(merge_width.get()))
+                                    .child(
+                                        fox::segment(
+                                            app.text_fn("合并段落"),
+                                            move || p.merge_paragraphs.get(),
+                                            move || p.toggle_merge_paragraphs(app),
+                                        )
+                                        .h(px(26.))
+                                        .test_id("merge-paragraphs")
+                                        .accessibility_label(move || {
+                                            Some(SharedString::from(app.text("合并段落")))
+                                        })
+                                        .tooltip(fox::hint(app.text_fn("合并自动换行的段落"))),
+                                    ),
+                            ),
+                    ),
             )
             .child(
                 fox::field_box(

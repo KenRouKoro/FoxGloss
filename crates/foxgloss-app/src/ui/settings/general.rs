@@ -355,6 +355,22 @@ pub(super) fn general(app: AppStore) -> fox::Flex {
                     .test_id("auto-copy-ocr"),
                 )
                 .child(
+                    fox::toggle(
+                        app.text_fn("合并段落"),
+                        move || app.config.with(|c| c.merge_ocr_paragraphs),
+                        move || {
+                            let next = !app.config.with_untracked(|c| c.merge_ocr_paragraphs);
+                            let result = app.change(|c| c.merge_ocr_paragraphs = next);
+                            if result.is_ok() {
+                                app.photo.merge_paragraphs.set(next);
+                            }
+                            save(result);
+                        },
+                    )
+                    .test_id("setting-merge-paragraphs")
+                    .tooltip(fox::hint(app.text_fn("合并自动换行的段落"))),
+                )
+                .child(
                     fox::space()
                         .size(fox::SpaceSize::Small)
                         .nowrap()

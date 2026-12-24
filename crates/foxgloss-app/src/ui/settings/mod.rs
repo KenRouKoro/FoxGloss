@@ -294,7 +294,7 @@ fn update_panel(app: AppStore) -> View {
         Status::Idle => app.text("自动检查已关闭"),
     };
     fox::inset_group()
-        .gap_2()
+        .gap_3()
         .child(
             fox::toggle(
                 app.text_fn("自动检查更新"),
@@ -306,9 +306,19 @@ fn update_panel(app: AppStore) -> View {
             )
             .test_id("auto-check-updates"),
         )
+        .child(fox::divider())
         .child(
-            fox::space()
+            fox::flex()
                 .size(fox::SpaceSize::Small)
+                .align(fox::Align::Center)
+                .child(note(status).test_id("update-status").text_color(move || {
+                    match updates.status.get() {
+                        Status::Failed => theme().destructive,
+                        Status::Checked if available() => role("success"),
+                        _ => theme().muted_foreground,
+                    }
+                }))
+                .child(fox::spacer())
                 .child(
                     fox::btn(app.text_fn("检查更新"), move || {
                         app.notice.set(String::new());
@@ -317,17 +327,10 @@ fn update_panel(app: AppStore) -> View {
                     .test_id("check-updates")
                     .disabled(checking),
                 )
-                .child(note(status).test_id("update-status").text_color(move || {
-                    match updates.status.get() {
-                        Status::Failed => theme().destructive,
-                        Status::Checked if available() => role("success"),
-                        _ => theme().muted_foreground,
-                    }
-                })),
-        )
-        .child(when(available, move || {
-            fox::space()
-                .size(fox::SpaceSize::Small)
+                .child(when(available, move || {
+                    fox::btn(app.text_fn("查看发布页…"), move || app.open_update(false))
+                        .test_id("open-release")
+                }))
                 .child(when(
                     move || {
                         updates
@@ -338,16 +341,11 @@ fn update_panel(app: AppStore) -> View {
                         fox::primary(Icon::Download, app.text_fn("下载更新…"), move || {
                             app.open_update(true)
                         })
+                        .h(px(30.))
                         .test_id("download-update")
                     },
-                ))
-                .child(
-                    fox::btn(app.text_fn("查看发布页…"), move || {
-                        app.open_update(false)
-                    })
-                    .test_id("open-release"),
-                )
-        }))
+                )),
+        )
 }
 
 fn about(app: AppStore) -> fox::Flex {

@@ -273,6 +273,8 @@ mod tests {
             "无法打开浏览器，请访问 {}",
             "当前 ONNX Runtime 不支持 DirectML。请取消 ORT_DYLIB_PATH 覆盖后重启，或关闭 DirectML。",
             "Windows 发行包已包含支持 DirectML 的 ONNX Runtime。",
+            "合并段落",
+            "合并自动换行的段落",
         ] {
             for lang in [
                 UiLanguage::En,

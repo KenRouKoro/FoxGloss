@@ -2495,3 +2495,43 @@ fn paddle_installation_status_survives_page_changes_and_refreshes_files() -> Tes
     assert_english(app);
     Ok(())
 }
+
+#[test]
+fn screenshot_merge_paragraphs_button_toggles_source_retranslates_and_persists() -> Test {
+    assert!(AppConfig::default().merge_ocr_paragraphs);
+    let mut s = Session::start(configured(), ScreenshotTextTranslate)?;
+    select(&mut s.app)?;
+    s.app.wait_for("zh-CN 译文 初次识别")?;
+    assert_visible(&mut s.app, "id:merge-paragraphs")?;
+    assert_text_fits(&mut s.app, "合并段落");
+    s.app.press("id:merge-paragraphs")?;
+    assert!(!s.config().merge_ocr_paragraphs);
+    s.app.clear("id:original")?;
+    s.app.type_text("id:original", "第一行保持一\n致。")?;
+    s.app.press("id:merge-paragraphs")?;
+    s.app.wait_for("zh-CN 译文 第一行保持一致。")?;
+    assert_eq!(
+        s.app.screen().input_text("id:original")?,
+        Some("第一行保持一致。")
+    );
+    assert!(s.config().merge_ocr_paragraphs);
+    s.app.press("id:merge-paragraphs")?;
+    s.app.wait_for("zh-CN 译文 第一行保持一\n致。")?;
+    assert_eq!(
+        s.app.screen().input_text("id:original")?,
+        Some("第一行保持一\n致。")
+    );
+    assert!(!s.config().merge_ocr_paragraphs);
+    Ok(())
+}
+
+#[test]
+fn settings_merge_paragraphs_toggle_defaults_on_and_persists() -> Test {
+    let mut s = Session::start(configured(), OpenSettings)?;
+    s.app.wait_for("id:setting-merge-paragraphs")?;
+    s.app.press("id:setting-merge-paragraphs")?;
+    assert!(!s.config().merge_ocr_paragraphs);
+    s.app.press("id:setting-merge-paragraphs")?;
+    assert!(s.config().merge_ocr_paragraphs);
+    Ok(())
+}

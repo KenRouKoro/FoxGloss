@@ -64,6 +64,7 @@ fn display_language_tags_use_the_right_ui_catalog() {
 fn old_config_without_ui_language_still_loads() {
     let config: AppConfig = serde_json::from_value(json!({})).unwrap();
     assert_eq!(config.ui_language, UiLanguage::System);
+    assert!(config.merge_ocr_paragraphs);
 }
 
 #[test]

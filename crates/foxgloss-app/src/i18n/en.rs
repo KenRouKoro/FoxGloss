@@ -93,6 +93,8 @@ pub(super) fn get(source: &str) -> &str {
         "OCR 源" => "OCR source",
         "重新截图" => "Capture again",
         "原文   Ctrl+Enter 重译" => "Source   Ctrl+Enter to translate again",
+        "合并段落" => "Merge paragraphs",
+        "合并自动换行的段落" => "Merge soft-wrapped lines into paragraphs",
         "OCR 原文" => "OCR source text",
         "译文" => "Translation",
         "复制原文" => "Copy source",

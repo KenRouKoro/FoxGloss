@@ -25,7 +25,9 @@ pub use foxgloss_core::{
 };
 pub use tokio_util::sync::CancellationToken;
 
-pub use document::{cluster_lines, encode_png};
+pub use document::{
+    cluster_lines, encode_png, merge_paragraphs, merge_paragraphs_text, merge_same_lines,
+};
 pub use generic::GenericHttpOcr;
 #[cfg(feature = "paddle-onnx")]
 pub use install::{
