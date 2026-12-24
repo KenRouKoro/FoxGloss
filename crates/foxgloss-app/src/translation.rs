@@ -29,6 +29,8 @@ pub(crate) enum Stage {
 pub(crate) struct Translation {
     pub surface: Surface,
     pub source: Signal<String>,
+    /// A new input, even for repeated copies of the same text. Edits and retries keep their caret.
+    pub source_revision: Signal<u64>,
     pub output: Signal<String>,
     pub thoughts: Signal<String>,
     pub protocol: Signal<String>,
@@ -38,7 +40,8 @@ pub(crate) struct Translation {
     pub agent: Signal<String>,
     pub language: Signal<String>,
     pub mode: Signal<Option<ReasoningMode>>,
-    pub expanded: Signal<bool>,
+    /// None lets the quick panel open the editor only when the source won't fit.
+    pub source_expanded: Signal<Option<bool>>,
     pub show_thoughts: Signal<bool>,
     pub copied: Signal<bool>,
     pub ocr_id: Signal<String>,
@@ -53,6 +56,7 @@ impl Translation {
         Self {
             surface: Surface::new(kind),
             source: signal(String::new()),
+            source_revision: signal(0),
             output: signal(String::new()),
             thoughts: signal(String::new()),
             protocol: signal(String::new()),
@@ -62,7 +66,7 @@ impl Translation {
             agent: signal(String::new()),
             language: signal(String::new()),
             mode: signal(None),
-            expanded: signal(false),
+            source_expanded: signal(None),
             show_thoughts: signal(false),
             copied: signal(false),
             ocr_id: signal(String::new()),
@@ -77,7 +81,8 @@ impl Translation {
         self.stop();
         self.reset();
         self.source.set(source);
-        self.expanded.set(edit);
+        self.source_expanded.set(edit.then_some(true));
+        self.source_revision.update(|revision| *revision += 1);
         self.agent.set(
             config
                 .default_agent_profile_id
@@ -145,7 +150,7 @@ impl Translation {
         self.reset();
         let text = self.source.get_untracked();
         if text.trim().is_empty() {
-            self.expanded.set(true);
+            self.source_expanded.set(Some(true));
             self.status.set("输入原文后翻译");
             return;
         }

@@ -299,9 +299,17 @@ impl AppStore {
             .find(|m| m.bounds.contains(cursor))
             .ok_or(foxgloss_capture::CaptureError::NoMonitors)?;
         let s = monitor.scale_factor;
+        let popup = self
+            .quick
+            .surface
+            .current_size()
+            .unwrap_or(windows::QUICK_SIZE);
         let rect = popup_near_cursor(
             cursor,
-            ((420. * s) as u32, (280. * s) as u32),
+            (
+                (popup.width.0 * s).round() as u32,
+                (popup.height.0 * s).round() as u32,
+            ),
             ((14. * s) as u32, (18. * s) as u32),
             monitor.work_area,
         );

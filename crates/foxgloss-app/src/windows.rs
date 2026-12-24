@@ -17,6 +17,9 @@ use nsh_core::{
     time::{Instant, now},
 };
 
+pub(crate) const QUICK_SIZE: Size<Points> = size(px(420.), px(280.));
+pub(crate) const QUICK_MIN_SIZE: Size<Points> = size(px(392.), px(235.));
+
 #[derive(Clone, Copy)]
 pub(crate) struct Surface {
     pub kind: WindowKind,
@@ -32,7 +35,7 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
-    const SCREENSHOT_MAX_HEIGHT_RATIO: f32 = 2.0 / 3.0;
+    const MAX_AUTO_HEIGHT_RATIO: f32 = 2.0 / 3.0;
 
     pub fn new(kind: WindowKind) -> Self {
         Self {
@@ -53,6 +56,12 @@ impl Surface {
         let token = CancellationToken::new();
         self.task.replace(token.clone()).cancel();
         token
+    }
+
+    pub fn current_size(self) -> Option<Size<Points>> {
+        self.window
+            .with(|w| w.as_ref().and_then(WindowRef::state))
+            .map(|state| state.bounds.size)
     }
 
     pub fn show(self, bounds: WindowFrame) {
@@ -160,16 +169,23 @@ impl Surface {
                 return;
             };
             let displays = desktop::displays();
-            let limit = displays
+            let work_area = displays
                 .iter()
                 .find(|d| Some(d.id) == state.display)
                 .or_else(|| displays.iter().find(|d| d.primary))
-                .map(|d| d.visible_bounds.size.height.0 * Self::SCREENSHOT_MAX_HEIGHT_RATIO)
+                .map(|d| d.visible_bounds);
+            let limit = work_area
+                .map(|area| area.size.height.0 * Self::MAX_AUTO_HEIGHT_RATIO)
                 .unwrap_or(preferred);
             let height = px(preferred.min(limit).max(1.));
             if changed(settled.height, height) {
+                // A popup anchored near the bottom may need to grow upward.
+                let y = work_area
+                    .map(|area| area.bottom() - height)
+                    .filter(|y| height > settled.height && *y < state.bounds.origin.y);
                 pending.replace(Some(height));
                 win.set_bounds(WindowFrame {
+                    y,
                     height: Some(height),
                     animated: Some(false),
                     ..WindowFrame::default()
@@ -277,7 +293,11 @@ impl Surface {
             }
             let mut window = desktop::window().id(id).title(title);
             let (width, height, min) = match self.kind {
-                WindowKind::QuickTranslate => (420., 280., Some(size(px(392.), px(235.)))),
+                WindowKind::QuickTranslate => (
+                    QUICK_SIZE.width.0,
+                    QUICK_SIZE.height.0,
+                    Some(QUICK_MIN_SIZE),
+                ),
                 WindowKind::Settings => {
                     if let Some(d) = desktop::displays().iter().find(|d| d.primary) {
                         window = window.display(d.id);

@@ -1349,6 +1349,99 @@ fn keyboard_navigation_and_hotkey_registration() -> Test {
 }
 
 #[test]
+fn quick_double_copy_keeps_paragraphs_visible_while_thinking_and_translating() -> Test {
+    let mut config = configured();
+    config.clipboard_watch.enabled = true;
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-0")?;
+    let source = "Refine DPRK Korean locale, README, and license translations\n\n\
+        Align portal copy, README, section headers, and reference license translations \
+        with the terminology, spelling, and spacing used throughout the document.";
+    let pause = Arc::new(tokio::sync::Notify::new());
+    *s.device.pause_thinking.lock().unwrap() = Some(pause.clone());
+    *s.device.copy.lock().unwrap() = Some(ClipboardEvent::DoubleCopy(source.into()));
+    app.wait_for("正在思考")?;
+    assert_eq!(
+        s.device.requests.lock().unwrap()[0].0.items[0].source_text,
+        source
+    );
+    assert_eq!(app.screen().input_text("id:original")?, Some(source));
+    app.wait(Duration::from_millis(220))?;
+    assert_visible(app, "id:original")?;
+    assert_visible(app, "正在思考")?;
+    let original = app.screen().layout("id:original")?.unwrap().bounds;
+    assert!(original.size.height.0 >= 80., "{original:?}");
+    pause.notify_one();
+    app.wait_for(&format!("zh-CN 译文 {source}"))?;
+    app.wait(Duration::from_millis(220))?;
+    assert_visible(app, "id:original")?;
+    assert_visible(app, "id:translation")?;
+    assert_visible(app, "id:copy-translation")?;
+    let editor = app.screen().id("id:original")?;
+    *s.device.next_reply.lock().unwrap() = Some(Ok("重译完成".into()));
+    app.submit("id:original")?;
+    app.wait_for("重译完成")?;
+    assert_eq!(app.screen().id("id:original")?, editor);
+
+    // Even the same text is a new copy. Start it at the top of a fresh native field.
+    *s.device.next_reply.lock().unwrap() = Some(Ok("再次复制".into()));
+    *s.device.copy.lock().unwrap() = Some(ClipboardEvent::DoubleCopy(source.into()));
+    app.wait_for("再次复制")?;
+    assert_ne!(app.screen().id("id:original")?, editor);
+    app.press("id:expand-original")?;
+    app.wait_for_gone("id:original", Duration::from_secs(1))?;
+    app.press("id:expand-original")?;
+    app.wait_for("id:original")?;
+    assert_eq!(app.screen().input_text("id:original")?, Some(source));
+    Ok(())
+}
+
+#[test]
+fn quick_copy_wraps_long_lines_and_keeps_manual_window_size() -> Test {
+    let mut config = configured();
+    config.clipboard_watch.enabled = true;
+    let mut s = Session::start(config, OpenSettings)?;
+    let app = &mut s.app;
+    app.wait_for("id:tab-0")?;
+    let source = "复制一段没有硬换行的长文本，也需要根据当前窗口的可用宽度自动换行。".repeat(60);
+    *s.device.copy.lock().unwrap() = Some(ClipboardEvent::Copy(source.clone()));
+    app.wait_for("H2")?;
+    app.wait(Duration::from_millis(220))?;
+    assert_eq!(
+        app.screen().input_text("id:original")?,
+        Some(source.as_str())
+    );
+    let auto = app.window_state("quick_translate")?.unwrap().bounds.size;
+    assert!(auto.height.0 > 280. && auto.height.0 <= 721., "{auto:?}");
+    assert_visible(app, "id:original")?;
+    assert_visible(app, "id:copy-translation")?;
+    let manual = size(px(392.), px(235.));
+    app.set_viewport(manual)?;
+    app.wait(Duration::from_millis(220))?;
+    assert_visible(app, "id:original")?;
+    let original = app.screen().layout("id:original")?.unwrap().bounds;
+    assert!(original.size.height.0 >= 50., "{original:?}");
+    assert_visible(app, "id:copy-translation")?;
+    *s.device.copy.lock().unwrap() = Some(ClipboardEvent::Copy("short".into()));
+    app.wait_for("zh-CN 译文 short")?;
+    assert!(!app.shows("id:original"));
+    *s.device.copy.lock().unwrap() = Some(ClipboardEvent::Copy("first\r\nsecond\r\nthird".into()));
+    app.wait_for("id:original")?;
+    app.wait(Duration::from_millis(220))?;
+    assert_eq!(
+        app.screen().input_text("id:original")?,
+        Some("first\r\nsecond\r\nthird")
+    );
+    assert_eq!(
+        app.window_state("quick_translate")?.unwrap().bounds.size,
+        manual
+    );
+    assert_visible(app, "id:original")?;
+    assert_visible(app, "id:copy-translation")
+}
+
+#[test]
 fn clipboard_stop_and_escape_while_pinned() -> Test {
     let mut c = configured();
     c.model_profiles[0].reasoning.expose_reasoning_stream = false;

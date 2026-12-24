@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::{QUICK_MIN_SIZE, QUICK_SIZE};
 use foxgloss_core::{config::ActionId, reasoning::ReasoningMode};
 use nsh_base::{SelectEvent, SelectItem};
 use nsh_core::{TouchEvent, TouchPhase, geometry::Axis};
@@ -185,22 +186,19 @@ fn thoughts(p: Translation) -> impl IntoElement {
     })
 }
 
-fn result_body(
-    app: AppStore,
-    p: Translation,
-    output_bounds: Option<Signal<Bounds<Points>>>,
-) -> fox::Flex {
-    let mut output = view().selectable(true).flex_shrink_0().child(
-        fox::label(move || p.output.get())
-            .test_id("translation")
-            .select_text()
-            .text_color(|| role("ink")),
-    );
-    if let Some(bounds) = output_bounds {
+fn result_body(app: AppStore, p: Translation, output_bounds: Signal<Bounds<Points>>) -> fox::Flex {
+    let output = view()
+        .selectable(true)
+        .flex_shrink_0()
         // The output's actual offset includes the disclosure even when collapsed, as well
         // as the reasoning preview, status, errors and the gaps between visible controls.
-        output = output.on_layout(move |b: &Bounds<Points>| bounds.set(*b));
-    }
+        .on_layout(move |b: &Bounds<Points>| output_bounds.set(*b))
+        .child(
+            fox::label(move || p.output.get())
+                .test_id("translation")
+                .select_text()
+                .text_color(|| role("ink")),
+        );
     fox::flex()
         .vertical()
         .nowrap()
@@ -249,18 +247,11 @@ fn result_body(
 fn result(
     app: AppStore,
     p: Translation,
-    output_bounds: Option<Signal<Bounds<Points>>>,
+    output_bounds: Signal<Bounds<Points>>,
 ) -> fox::LayoutContent {
     fox::layout_content()
         .padded(false)
         .scroll(fox::ScrollMode::Adaptive)
-        .content_style(move |v| {
-            if output_bounds.is_none() {
-                v.px_4().py_2()
-            } else {
-                v.pr_3()
-            }
-        })
         .child(result_body(app, p, output_bounds))
 }
 
@@ -288,9 +279,118 @@ fn panel(p: Translation, viewport: Signal<Size<Points>>) -> View {
         })
 }
 
+fn quick_body(app: AppStore, viewport: Signal<Size<Points>>) -> View {
+    const LINE_HEIGHT: f32 = 20.;
+    let p = app.quick;
+    let output = signal(Bounds::<Points>::default());
+    // The label keeps the same slot next to the chevron in both states.
+    let preview_width = signal(px(0.));
+    let wraps = computed(move || {
+        p.source.with(|s| {
+            if s.contains(['\n', '\r']) {
+                return true;
+            }
+            let width = preview_width.get();
+            let font = format!("{}px \"{}\"", 12. * font_scale(), fox::SANS);
+            width.0 > 0. && measure_text(&font, s).ceil() > width
+        })
+    });
+    let expanded = computed(move || p.source_expanded.get().unwrap_or_else(|| wraps.get()));
+    let source_text = signal(px(0.));
+    // Two 4pt insets, top frame and 2pt focus line.
+    let field_insets = || 8. + fox::frame_width().0 + 2.;
+    let field_height = computed(move || (source_text.get().0 + field_insets()).ceil().max(30.));
+    // Header, footer and source disclosure. At the window minimum, use the
+    // result's vertical padding for text so a line still fits below reasoning.
+    let chrome = || 52. + 44. + 30. + 2. * fox::frame_width().0;
+    let result_inset =
+        move || px(((viewport.get().height.0 - QUICK_MIN_SIZE.height.0) / 2.).clamp(0., 8.));
+    p.surface.fit_height(viewport, move || {
+        if !expanded.get() {
+            return Some(QUICK_SIZE.height.0);
+        }
+        let result = output.get();
+        let height = chrome() + field_height.get() + 16. + result.origin.y.0 + result.size.height.0;
+        Some(QUICK_SIZE.height.0.max(height.ceil()))
+    });
+    let visible_height = move || {
+        let result = output.get();
+        let available =
+            viewport.get().height.0 - chrome() - 2. * result_inset().0 - result.origin.y.0;
+        // When both texts overflow, share the space after the reasoning controls.
+        // Keep two lines of source even at the manually resized window minimum.
+        let limit = (available - result.size.height.0)
+            .max(available / 2.)
+            .max(2. * LINE_HEIGHT + field_insets());
+        px(field_height.get().min(limit))
+    };
+    let original = fox::flex()
+        .vertical()
+        .nowrap()
+        .size(0.)
+        .px_2()
+        .flex_shrink_0()
+        .child(
+            fox::action(move || p.source_expanded.set(Some(!expanded.get())))
+                .test_id("expand-original")
+                .accessibility_label(move || Some(SharedString::from(app.text("编辑原文"))))
+                .justify_start()
+                .child(fox::chevron(move || expanded.get(), 14.))
+                .child(
+                    fox::sub(move || {
+                        if expanded.get() {
+                            app.text("原文")
+                        } else {
+                            p.source
+                                .with(|s| s.lines().next().unwrap_or_default().to_owned())
+                        }
+                    })
+                    .flex_1()
+                    .min_w(px(0.))
+                    .on_layout(move |b: &Bounds<Points>| preview_width.set(b.size.width))
+                    .number_of_lines(1),
+                ),
+        )
+        .child(dynamic(move || {
+            if !expanded.get() {
+                return None;
+            }
+            let input = source(app, p, "原文")
+                .multiline(true)
+                .line_height(px(LINE_HEIGHT))
+                .auto_focus(p.source_expanded.get_untracked() == Some(true))
+                .on_focus(move || p.source_expanded.set(Some(true)))
+                .on_content_size_change(move |size: &Size<Points>| source_text.set(size.height))
+                .h(visible_height)
+                .py_1()
+                .pr_3()
+                .submit_behavior(SubmitBehavior::Submit)
+                .on_submit(move |_: &str| p.translate(app));
+            // RichEdit would otherwise scroll to the end before the popup has grown.
+            let input = if wraps.get_untracked() {
+                input.selected_range((0, 0))
+            } else {
+                input
+            };
+            // Reusing a quick window must not reuse the previous native scroll offset.
+            Some(
+                fox::enter(view(), 180., 6.)
+                    .key(p.source_revision.get().to_string())
+                    .px_2()
+                    .child(fox::field_box(input)),
+            )
+        }));
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .child(original)
+        .child(when(move || !expanded.get(), fox::divider))
+        .child(result(app, p, output).content_style(move |v| v.px_4().py(result_inset)))
+}
+
 pub(crate) fn quick(app: AppStore) -> View {
     let p = app.quick;
-    let viewport = signal(size(px(420.), px(280.)));
+    let viewport = signal(QUICK_SIZE);
     let running = move || matches!(p.stage.get(), Stage::Translating | Stage::Thinking);
     let action = move || {
         if running() {
@@ -331,45 +431,6 @@ pub(crate) fn quick(app: AppStore) -> View {
             .child(glyph(Icon::Refresh, Icon::Stop, running)),
         )
         .child(close(p.surface, app.text_fn("关闭")));
-    let original = fox::flex()
-        .vertical()
-        .nowrap()
-        .size(0.)
-        .px_2()
-        .flex_shrink_0()
-        .child(
-            fox::action(move || p.expanded.update(|v| *v = !*v))
-                .test_id("expand-original")
-                .accessibility_label(move || Some(SharedString::from(app.text("编辑原文"))))
-                .justify_start()
-                .child(fox::chevron(move || p.expanded.get(), 14.))
-                .child(
-                    fox::sub(move || {
-                        if p.expanded.get() {
-                            app.text("原文")
-                        } else {
-                            p.source.with(|s| {
-                                s.lines()
-                                    .next()
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .take(90)
-                                    .collect::<String>()
-                            })
-                        }
-                    })
-                    .flex_1()
-                    .number_of_lines(1),
-                ),
-        )
-        .child(when(p.expanded, move || {
-            fox::enter(view(), 180., 6.).px_2().child(fox::field_box(
-                source(app, p, "原文")
-                    .auto_focus(true)
-                    .submit_behavior(SubmitBehavior::Submit)
-                    .on_submit(move |_: &str| p.translate(app)),
-            ))
-        }));
     let copy_width = copy_width(app);
     let preferred = computed(move || language_width(app));
     let required = computed(move || {
@@ -398,9 +459,7 @@ pub(crate) fn quick(app: AppStore) -> View {
     };
     panel(p, viewport)
         .child(header(top))
-        .child(original)
-        .child(when(move || !p.expanded.get(), fox::divider))
-        .child(result(app, p, None))
+        .child(quick_body(app, viewport))
         .child(
             fox::layout_footer().bordered().child(
                 fox::space()
@@ -607,6 +666,7 @@ pub(crate) fn screenshot(app: AppStore) -> View {
                 .min_h(px(0.)),
             )
     };
+    let translated = move || result(app, p, output).content_style(|v| v.pr_3());
     let make_result = move || {
         fox::flex()
             .vertical()
@@ -615,7 +675,7 @@ pub(crate) fn screenshot(app: AppStore) -> View {
             .size_full()
             .min_h(px(0.))
             .child(fox::sub(app.text_fn("译文")).flex_shrink_0())
-            .child(result(app, p, Some(output)))
+            .child(translated())
     };
     p.surface.fit_height(viewport, move || {
         if p.overlay.get() {
@@ -680,10 +740,7 @@ pub(crate) fn screenshot(app: AppStore) -> View {
         .child(header(top))
         .child(
             when(p.overlay, move || {
-                fox::inset_group()
-                    .m_3()
-                    .child(result(app, p, Some(output)))
-                    .flex_1()
+                fox::inset_group().m_3().child(translated()).flex_1()
             })
             .otherwise(body),
         )
