@@ -12,9 +12,13 @@ on:
         type: boolean
         default: false
       version:
-        description: Release version override (e.g. 0.1.0-rc.3)
+        description: Release version override (e.g. 0.1.0-rc.4)
         type: string
         default: ''
+      publish_release:
+        description: Build online and offline packages and publish them to the GitHub Release for version
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -97,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && '["online","offline"]' || (github.event_name == 'workflow_dispatch' && inputs.bundle_ocr && '["offline"]' || '["online"]')) }}
+        variant: ${{ fromJSON(((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)) && '["online","offline"]' || (github.event_name == 'workflow_dispatch' && inputs.bundle_ocr && '["offline"]' || '["online"]')) }}
     timeout-minutes: 90
     defaults:
       run:
@@ -145,6 +149,7 @@ jobs:
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
@@ -152,6 +157,9 @@ jobs:
           $version = $env:INPUT_VERSION
           if ([string]::IsNullOrWhiteSpace($version) -and $env:EVENT_NAME -eq 'push' -and $env:REF.StartsWith('refs/tags/v')) {
             $version = $env:REF_NAME.Substring(1)
+          }
+          if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:PUBLISH_RELEASE -eq 'true' -and [string]::IsNullOrWhiteSpace($version)) {
+            throw 'The version input is required when publish_release is enabled (e.g. 0.1.0-rc.4).'
           }
           if (-not [string]::IsNullOrWhiteSpace($version)) {
             $version = $version.Trim()
@@ -204,7 +212,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: [tests, packages]
     runs-on: ubuntu-latest
     permissions:
@@ -220,10 +228,23 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          else
+            version="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
+            version="${version%"${version##*[![:space:]]}"}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]; then
+              echo "Invalid release version: $version" >&2
+              exit 1
+            fi
+            TAG="v$version"
+          fi
           mapfile -t files < <(find release-assets -type f | sort)
           if [ "${#files[@]}" -ne 8 ]; then
             echo "Expected 8 release assets, found ${#files[@]}" >&2
